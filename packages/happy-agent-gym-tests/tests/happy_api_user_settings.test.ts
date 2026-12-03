@@ -1,4 +1,9 @@
-import { createAgentGym, frameEvent, type AgentGym } from "@slopus/happy-agent-gym";
+import {
+    createAgentGym,
+    frameEvent,
+    type AgentGym,
+    type AgentGymOptions,
+} from "@slopus/happy-agent-gym";
 import { afterEach, describe, expect, it } from "vitest";
 
 const running: AgentGym[] = [];
@@ -6,8 +11,8 @@ afterEach(async () => {
     await Promise.all(running.splice(0).map((gym) => gym.dispose()));
 });
 
-async function startGym(): Promise<AgentGym> {
-    const gym = await createAgentGym();
+async function startGym(options?: AgentGymOptions): Promise<AgentGym> {
+    const gym = await createAgentGym(options);
     running.push(gym);
     return gym;
 }
@@ -168,6 +173,60 @@ describe("per-person settings through the public Happy Agent API", () => {
         });
         await gym.restart();
         expect((await gym.client.getUserSetting(key)).setting.value).toBe("newest");
+        expect(gym.errors).toEqual([]);
+    });
+
+    it("leaves agents and their running processes untouched, even under a key naming one", async () => {
+        const gym = await startGym({
+            inference: [
+                {
+                    content: [
+                        {
+                            type: "tool_call",
+                            name: "exec_command",
+                            callId: "longcommand",
+                            arguments: {
+                                cmd: "sleep 120",
+                                max_output_tokens: 1_000,
+                                yield_time_ms: 250,
+                            },
+                        },
+                    ],
+                },
+                { content: [{ type: "text", text: "Started." }] },
+            ],
+        });
+        const agentId = gym.defaultSessionId;
+        await gym.send("Start a long command.", { permissionMode: "full_access" });
+        const agent = await gym.waitUntil(async () => {
+            const { agent } = await gym.client.getAgent(agentId);
+            return agent.titleStatus === "ready" &&
+                agent.status === "idle" &&
+                agent.processes.running === 1
+                ? agent
+                : undefined;
+        }, "the agent to settle with its command running");
+        const { processes } = await gym.client.getAgentActivity(agentId);
+        const cursor = (await gym.client.getEvents({ limit: 1 })).latestCursor;
+
+        // Settings stay opaque: a key that names an agent means nothing to the daemon.
+        const key = `app.agent.${agentId}`;
+        const saved = await gym.client.saveUserSetting(key, { value: { archived: true } });
+        const cleared = await gym.client.saveUserSetting(key, { value: null });
+
+        expect((await gym.client.getAgent(agentId)).agent).toEqual(agent);
+        expect((await gym.client.getAgentActivity(agentId)).processes).toEqual(processes);
+        expect(processes).toEqual([expect.objectContaining({ status: "running" })]);
+        const { events } = await gym.client.getEvents({ after: cursor, limit: 1_000 });
+        expect(events.map((event) => event.type)).toEqual([
+            "user_settings.updated",
+            "user_settings.updated",
+        ]);
+        expect(await settingEvents(gym, cursor)).toEqual([
+            { setting: saved.setting },
+            { setting: cleared.setting },
+        ]);
+        expect(gym.inference.unscripted).toEqual([]);
         expect(gym.errors).toEqual([]);
     });
 

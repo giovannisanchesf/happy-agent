@@ -5,6 +5,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { HappyAgentClient } from "@slopus/happy-agent-client";
 import { createAgentGym, GymHttpClient, type AgentGym } from "@slopus/happy-agent-gym";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -770,5 +771,62 @@ describe("public phone endpoint settings", () => {
         await gym.restart();
         expect((await gym.client.getConfig()).config.mobileConnector?.publicUrl).toBeNull();
         expect(parseQr((await startPairing(gym)).pairing.qr!).v).toBe(1);
+    }, 60_000);
+});
+
+describe("a team member's phone", () => {
+    beforeEach(() => {
+        transport = "https";
+    });
+
+    it("acts as the member who paired it, hears only their own private events, and stops at removal", async () => {
+        // Bob is a member, not the owner, so the phone cannot pass by borrowing the owner's authority.
+        const { gym, alice, bob, bobId } = await surfaceTeamClients({
+            config: `[feature.mobile_connector]\nport = ${String(PORT)}\n[api]\npublic_url = "${PUBLIC_ORIGIN}"\npublic_port = ${String(TAILNET_PORT)}\n`,
+            timeoutMs: 15_000,
+        });
+        running.add(gym);
+        const started = (await bob.startMobilePairing()).mobileConnector;
+        const session = await startPhonePairing(started.pairing!.qr!, httpPhoneTransport(PHONE));
+        await bob.confirmMobilePairing(started.pairing!.id);
+        const paired = await session.confirm();
+        const phone = new HappyAgentClient({ endpoint: PHONE, token: paired.deviceToken });
+        expect((await phone.getProfile()).profile.userId).toBe(bobId);
+
+        // The phone reads and writes Bob's own settings; Alice's stay hers.
+        const { cursor } = await bob.getUserSettings();
+        const fromPhone = await phone.saveUserSetting("app.sound", {
+            value: "always",
+            mutationId: "phone",
+        });
+        const fromAlice = await alice.saveUserSetting("app.sound", { value: "never" });
+        expect(await bob.getUserSetting("app.sound")).toEqual(fromPhone);
+        expect(await phone.getUserSetting("app.sound")).toEqual(fromPhone);
+        expect((await phone.getDesktopBootstrap()).userSettings).toEqual([fromPhone.setting]);
+        expect(await alice.getUserSetting("app.sound")).toEqual(fromAlice);
+
+        // Private events reach only their owner, on the phone as on the desktop.
+        const settingEvents = async (client: HappyAgentClient) => {
+            const payloads: unknown[] = [];
+            for (let after = cursor; ; ) {
+                const page = await client.getEvents({ after, limit: 1_000 });
+                for (const event of page.events) {
+                    if (event.type === "user_settings.updated") payloads.push(event.payload);
+                }
+                if (page.cursor === page.latestCursor) return payloads;
+                after = page.cursor;
+            }
+        };
+        const bobsOwn = [{ setting: fromPhone.setting, mutationId: "phone" }];
+        expect(await settingEvents(phone)).toEqual(bobsOwn);
+        expect(await settingEvents(bob)).toEqual(bobsOwn);
+        expect(await settingEvents(alice)).toEqual([{ setting: fromAlice.setting }]);
+
+        // Removed, the phone reaches none of Bob's data, which stays as it was.
+        await bob.removeMobileDevice(paired.deviceId);
+        await expect(phone.getUserSettings()).rejects.toMatchObject({ status: 401 });
+        await expect(phone.getEvents({ after: cursor })).rejects.toMatchObject({ status: 401 });
+        expect(await bob.getUserSetting("app.sound")).toEqual(fromPhone);
+        expect(gym.errors).toEqual([]);
     }, 60_000);
 });
