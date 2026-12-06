@@ -591,18 +591,27 @@ export class AcpSession extends BaseSession {
     ): Promise<void> {
         const profile = this.#options.profile;
         const wanted: AcpConfigOptionValue[] = [
-            ...(profile?.modelOptions?.(request.model, request.effort) ?? []),
+            ...(profile?.modelOptions?.(request.model, request.effort, request.serviceTier) ?? []),
             ...(environment.permissionMode === undefined
                 ? []
                 : (profile?.permissionOptions?.(environment.permissionMode) ?? [])),
         ];
         for (const option of wanted) {
             const configId = acpConfigOptionId(this.#advertised, option);
-            if (configId === undefined) continue;
+            // A required value is taken only from what the agent advertises; anything else is
+            // attempted as long as the agent has not said it does not offer it.
+            const offered =
+                configId !== undefined &&
+                (option.required === undefined ||
+                    this.#advertised?.some((candidate) => candidate.id === configId) === true) &&
+                acpAcceptsConfigValue(this.#advertised, configId, option.value);
+            if (!offered) {
+                if (option.required !== undefined) throw new Error(option.required);
+                // A value the agent does not offer, such as a model it no longer serves, would
+                // fail the whole turn; the agent keeps its current choice instead.
+                continue;
+            }
             if (this.#applied.get(configId) === option.value) continue;
-            // A value the agent does not offer, such as a model it no longer serves, would fail
-            // the whole turn; the agent keeps its current choice instead.
-            if (!acpAcceptsConfigValue(this.#advertised, configId, option.value)) continue;
             const changed = await connection.conn.setSessionConfigOption({
                 sessionId: this.#acpSessionId!,
                 configId,
@@ -611,6 +620,13 @@ export class AcpSession extends BaseSession {
                     : { value: option.value }),
             } as acp.SetSessionConfigOptionRequest);
             this.#advertised = changed.configOptions;
+            if (
+                option.required !== undefined &&
+                this.#advertised?.find((candidate) => candidate.id === configId)?.currentValue !==
+                    option.value
+            ) {
+                throw new Error(option.required);
+            }
             this.#applied.set(configId, option.value);
         }
     }
