@@ -2,7 +2,13 @@ import { readFileSync, statSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { acpDiscoverModels, type ForeignAgentModel } from "@slopus/happy-providers";
+import { Type } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
+import {
+    acpDiscoverModels,
+    type ForeignAgentModel,
+    type SessionReasoningEffort,
+} from "@slopus/happy-providers";
 
 import type { HappyAgentConfiguration } from "../ConfigModule.js";
 import {
@@ -12,10 +18,46 @@ import {
 } from "./createForeignAgentProvider.js";
 import { pickHarnessModels } from "./harnesses.js";
 
+/** Every effort Happy names; a `Record` so a new one fails to compile until it is listed here. */
+const EFFORTS: Readonly<Record<SessionReasoningEffort, true>> = {
+    off: true,
+    minimal: true,
+    low: true,
+    medium: true,
+    high: true,
+    xhigh: true,
+    max: true,
+};
+const effortSchema = Type.Union(
+    (Object.keys(EFFORTS) as SessionReasoningEffort[]).map((effort) => Type.Literal(effort)),
+);
+/** One model as `modelsFromSelector` reports it. Only what the catalog relies on is checked. */
+const reportedModelSchema = Type.Object({
+    id: Type.String({ minLength: 1 }),
+    name: Type.String(),
+    effortLevels: Type.Array(effortSchema, { minItems: 1 }),
+    defaultEffort: effortSchema,
+    contextWindow: Type.Integer({ minimum: 1 }),
+    serviceTiers: Type.Optional(Type.Array(Type.String())),
+});
+
+/**
+ * The usable models in a report: each one checked on its own, so one malformed entry is left out
+ * rather than costing the harness every model; a model without a name shows its ID. Undefined
+ * when nothing usable remains, so the assumed list stands.
+ */
+function usableReportedModels(report: unknown): readonly ForeignAgentModel[] | undefined {
+    if (!Array.isArray(report)) return undefined;
+    const models = report
+        .filter((model) => Value.Check(reportedModelSchema, model))
+        .map((model) => (model.name.length === 0 ? { ...model, name: model.id } : model));
+    return models.length === 0 ? undefined : models;
+}
+
 /** The models one route last reported, read again only when the file changes. */
 const cached = new Map<
     string,
-    { readonly mtimeMs: number; readonly models: readonly ForeignAgentModel[] }
+    { readonly mtimeMs: number; readonly models: readonly ForeignAgentModel[] | undefined }
 >();
 
 function modelsPath(agentHome: string, route: ForeignAgentRoute): string {
@@ -61,7 +103,7 @@ function reportedModels(path: string): readonly ForeignAgentModel[] | undefined 
     const hit = cached.get(path);
     if (hit?.mtimeMs === mtimeMs) return hit.models;
     try {
-        const models = JSON.parse(readFileSync(path, "utf8")) as ForeignAgentModel[];
+        const models = usableReportedModels(JSON.parse(readFileSync(path, "utf8")));
         cached.set(path, { mtimeMs, models });
         return models;
     } catch {
@@ -71,22 +113,23 @@ function reportedModels(path: string): readonly ForeignAgentModel[] | undefined 
 
 /**
  * Ask the agent which models its signed-in account serves and remember the answer. An agent that
- * reports none, or cannot be asked, keeps what was known.
+ * reports none, or cannot be asked, keeps what was known. True when the remembered answer changed.
  */
 export async function refreshForeignAgentModels(
     configuration: HappyAgentConfiguration,
     route: ForeignAgentRoute,
-): Promise<void> {
+): Promise<boolean> {
     const agentHome = configuration.paths.agentHome;
     const cwd = join(foreignAgentDirectory(agentHome, route), "detached");
     await mkdir(cwd, { recursive: true, mode: 0o700 });
     const values = await acpDiscoverModels(route.agent.connect(foreignAgentStart(route)), cwd);
-    const models = route.agent.modelsFromSelector(values);
-    if (models.length === 0) return;
+    // Written as it will be read, so the daemon never keeps what it would then refuse.
+    const models = usableReportedModels(route.agent.modelsFromSelector(values));
+    if (models === undefined) return false;
     const path = modelsPath(agentHome, route);
     const next = JSON.stringify(models);
     try {
-        if (readFileSync(path, "utf8") === next) return;
+        if (readFileSync(path, "utf8") === next) return false;
     } catch {
         // Written below.
     }
@@ -94,4 +137,5 @@ export async function refreshForeignAgentModels(
     const temporary = `${path}.${process.pid}.tmp`;
     await writeFile(temporary, next, { mode: 0o600 });
     await rename(temporary, path);
+    return true;
 }

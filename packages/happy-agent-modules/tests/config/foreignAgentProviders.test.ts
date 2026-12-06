@@ -1,9 +1,11 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { AcpProvider } from "@slopus/happy-providers";
-import { afterEach, describe, expect, it } from "vitest";
+import { createRootContext } from "@steve.kite/stdlib";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
     foreignAgentRoutes,
@@ -98,6 +100,138 @@ describe("harnesses", () => {
             );
         }
     });
+
+    it("offers Fast on a Codex CLI model only when Codex reported it", async () => {
+        const config = await testConfigRootedAt(
+            await root(),
+            [...ACCOUNTS, "[harnesses.codex_cli]"].join("\n"),
+        );
+        await report(
+            join(config.configuration.paths.agentHome, "foreign-agents", "codex_cli", "codex"),
+            [
+                { ...reported("codex-cli/gpt-6.2-sol", "GPT-6.2 Sol"), serviceTiers: ["priority"] },
+                reported("codex-cli/gpt-6-luna", "GPT-6 Luna"),
+            ],
+        );
+        const menus = Object.fromEntries(
+            config.catalog
+                .filter((model) => model.providerId === "codex")
+                .map((model) => [model.id, model.serviceTierOptions]),
+        );
+        expect(menus["codex-cli/gpt-6.2-sol"]).toEqual([
+            { id: null, label: "Regular" },
+            { id: "priority", label: "Fast" },
+        ]);
+        expect(menus["codex-cli/gpt-6-luna"]).toEqual([{ id: null, label: "Regular" }]);
+        expect(
+            config.offeredModels.find(
+                (model) => model.providerId === "codex" && model.id === "codex-cli/gpt-6.2-sol",
+            )?.serviceTiers,
+        ).toEqual(["priority"]);
+    });
+
+    it("leaves out a reported speed Happy cannot show, and a malformed report, instead of failing the catalog", async () => {
+        const config = await testConfigRootedAt(
+            await root(),
+            [...ACCOUNTS, "[harnesses.codex_cli]"].join("\n"),
+        );
+        const directory = join(
+            config.configuration.paths.agentHome,
+            "foreign-agents",
+            "codex_cli",
+            "codex",
+        );
+        const menu = (id: string) =>
+            config.catalog.find((model) => model.providerId === "codex" && model.id === id)
+                ?.serviceTierOptions;
+        await report(directory, [
+            {
+                ...reported("codex-cli/gpt-6.2-sol", "GPT-6.2 Sol"),
+                serviceTiers: ["flex", "priority"],
+            },
+            reported("codex-cli/gpt-7-luna", "GPT-7 Luna"),
+        ]);
+        expect(menu("codex-cli/gpt-6.2-sol")).toEqual([
+            { id: null, label: "Regular" },
+            { id: "priority", label: "Fast" },
+        ]);
+        expect(menu("codex-cli/gpt-7-luna")).toEqual([{ id: null, label: "Regular" }]);
+        // Not what the daemon writes: the models assumed before Codex answered stand, without speeds.
+        await report(directory, [
+            { ...reported("codex-cli/gpt-7-luna", "GPT-7 Luna"), serviceTiers: "priority" },
+        ]);
+        expect(menu("codex-cli/gpt-7-luna")).toBeUndefined();
+        expect(menu("codex-cli/gpt-6.2-sol")).toEqual([{ id: null, label: "Regular" }]);
+    });
+
+    it("keeps every usable model of a large report and leaves out only a malformed entry", async () => {
+        const config = await testConfigRootedAt(
+            await root(),
+            [...ACCOUNTS, "[harnesses.codex_cli]"].join("\n"),
+        );
+        const many = Array.from({ length: 1_100 }, (_, index) =>
+            reported(`codex-cli/model-${index}`, `Model ${index}`),
+        );
+        await report(
+            join(config.configuration.paths.agentHome, "foreign-agents", "codex_cli", "codex"),
+            [
+                ...many,
+                reported("codex-cli/unnamed", ""),
+                { ...reported("codex-cli/broken", "Broken"), effortLevels: ["warp"] },
+            ],
+        );
+        const offered = config.offeredModels.filter(
+            (model) => model.providerId === "codex" && model.id.startsWith("codex-cli/"),
+        );
+        expect(offered).toHaveLength(1_101);
+        expect(offered.find((model) => model.id === "codex-cli/unnamed")?.name).toBe(
+            "codex-cli/unnamed",
+        );
+        expect(offered.some((model) => model.id === "codex-cli/broken")).toBe(false);
+    });
+
+    it("tells clients when Codex CLI reports models whose speeds the catalog did not show", async () => {
+        const server = fileURLToPath(
+            new URL("./fixtures/codexAppServerWithFast.mjs", import.meta.url),
+        );
+        const config = await testConfigRootedAt(
+            await root(),
+            [
+                ...ACCOUNTS,
+                "[harnesses.codex_cli]",
+                `command = ${JSON.stringify(process.execPath)}`,
+                `args = [${JSON.stringify(server)}]`,
+            ].join("\n"),
+        );
+        vi.spyOn(config, "refreshProviderCredentials").mockResolvedValue();
+        vi.spyOn(config, "refreshProviderServiceTiers").mockResolvedValue();
+        const sol = () =>
+            config.catalog.find(
+                (model) => model.providerId === "codex" && model.id === "codex-cli/gpt-6.2-sol",
+            )?.serviceTierOptions;
+        expect(sol()).toEqual([{ id: null, label: "Regular" }]);
+        const changed = vi.fn();
+        const unsubscribe = config.onProviderServiceTiersChanged(changed);
+        try {
+            await config
+                .beforeStart()
+                .afterStart?.(createRootContext().named("foreign-models-test"), {} as never);
+            // Both Codex accounts report on their own; wait for the one this checks.
+            await vi.waitFor(
+                () => {
+                    expect(changed).toHaveBeenCalled();
+                    expect(sol()).toEqual([
+                        { id: null, label: "Regular" },
+                        { id: "priority", label: "Fast" },
+                    ]);
+                },
+                { timeout: 10_000 },
+            );
+        } finally {
+            unsubscribe();
+            config.closeProviders();
+        }
+    }, 30_000);
 
     it("runs Claude Code and Codex CLI on the accounts they accept, beside Happy's own models", async () => {
         const config = await testConfigRootedAt(
