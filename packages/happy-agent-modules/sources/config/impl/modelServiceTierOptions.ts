@@ -6,6 +6,11 @@ const SERVICE_TIER_LABELS: ReadonlyMap<string, string> = new Map([
     ["ultrafast", "Ultrafast"],
 ]);
 
+/** Whether Happy has a display label for a service tier, and so can offer it. */
+export function hasServiceTierLabel(tier: string): boolean {
+    return SERVICE_TIER_LABELS.has(tier);
+}
+
 export function modelServiceTierOptions(
     tiers: readonly string[] = [],
 ): readonly ServiceTierOption[] {

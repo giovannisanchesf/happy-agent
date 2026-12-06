@@ -1952,15 +1952,7 @@ export class ConfigModule implements AgentModule {
     #credentialRefreshStarted = false;
     readonly #serviceTierListeners = new Set<() => void>();
     readonly #defaultModelListeners = new Set<() => void>();
-    readonly #serviceTiers = new ProviderServiceTiers(() => {
-        for (const listener of this.#serviceTierListeners) {
-            try {
-                listener();
-            } catch {
-                /* Capability notifications cannot fail inference. */
-            }
-        }
-    });
+    readonly #serviceTiers = new ProviderServiceTiers(() => this.#serviceTiersChanged());
     #serviceTierRefresh: Promise<void> | undefined;
     readonly #providerEnabled = new Map<string, boolean>();
     readonly #mcpLock: AsyncLock = asyncLock({ reentry: "allow" });
@@ -3932,7 +3924,20 @@ export class ConfigModule implements AgentModule {
         this.#serviceTiers.clear();
     }
 
-    /** Invalidate connected clients when ephemeral account capabilities change. */
+    #serviceTiersChanged(): void {
+        for (const listener of this.#serviceTierListeners) {
+            try {
+                listener();
+            } catch {
+                /* Capability notifications cannot fail inference. */
+            }
+        }
+    }
+
+    /**
+     * Invalidate connected clients when the speeds a route offers may have changed: ephemeral
+     * account capabilities, or the models a foreign agent reported.
+     */
     onProviderServiceTiersChanged(listener: () => void): () => void {
         this.#serviceTierListeners.add(listener);
         return () => {
@@ -4225,9 +4230,16 @@ export class ConfigModule implements AgentModule {
         for (const route of foreignAgentRoutes(this.configuration)) {
             if (!this.isProviderEnabled(route.providerId)) continue;
             const id = route.providerId;
-            void refreshForeignAgentModels(this.configuration, route).catch((error: unknown) => {
-                ctx.log.warn(`Could not read the models of provider "${id}": ${String(error)}`);
-            });
+            // What the agent reports can change the speeds its models offer, so clients that
+            // already read the catalog are told, as for any other change in eligibility.
+            void refreshForeignAgentModels(this.configuration, route).then(
+                (changed) => {
+                    if (changed) this.#serviceTiersChanged();
+                },
+                (error: unknown) => {
+                    ctx.log.warn(`Could not read the models of provider "${id}": ${String(error)}`);
+                },
+            );
         }
     }
 
