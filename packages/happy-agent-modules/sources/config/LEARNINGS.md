@@ -685,3 +685,15 @@ credentials. It now reports three things and keeps nothing:
   `expires_at`, and Claude's `expiresAt` from the macOS keychain or `.credentials.json`. Grok and
   Claude record no renewal time, so their file's modification time stands in. An API key or a
   missing credential has no login. A setup token has one whose times are unknown.
+
+## Foreign agents offer only the speeds they report
+
+Codex CLI routes showed only Regular although Codex 0.171 reports Fast (`priority`) for GPT-6.2
+Sol and Astra: the catalog copied a foreign model's efforts and window but dropped its speeds. A
+foreign model now carries the `serviceTiers` its agent reported in `models.json`, and nothing else:
+the assumed list before the agent answers offers none, no curated or account tier is added, and a
+reported tier Happy has no label for is left out rather than failing the whole catalog. The agent
+is asked once per start, so a changed answer raises the same notification as any other change in
+speed eligibility, and clients that already read the catalog see the new menu. The provider sends a
+chosen speed only when the agent advertises it for the model, so a menu never offers what the turn
+would silently skip; Regular sends none, so the turn runs at the agent's own configured speed.

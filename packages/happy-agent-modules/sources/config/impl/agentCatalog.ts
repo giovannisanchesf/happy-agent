@@ -53,6 +53,7 @@ import { openAICompatibleApiKey, openAICompatibleModels } from "./openAICompatib
 import { readClaudeSettingsEnvironment } from "./readClaudeSettingsEnvironment.js";
 import { withClaudeEntrypointLabel } from "./withClaudeEntrypointLabel.js";
 import { readCodexModelProvider, type CodexModelProvider } from "./readCodexModelProvider.js";
+import { isLabeledServiceTier } from "./modelServiceTierOptions.js";
 
 type ConfiguredProvider = HappyAgentConfigValues["providers"][string];
 type ConcreteConfiguredProvider = Exclude<ConfiguredProvider, { readonly type: "smart" }>;
@@ -493,9 +494,13 @@ export function smartProviderRoute(
 
 /**
  * One foreign agent model in the catalog. A foreign agent compacts its own context, so Happy's
- * automatic compaction is set at the full window rather than ahead of it.
+ * automatic compaction is set at the full window rather than ahead of it. It offers only the
+ * speeds the agent itself reported for the model that Happy can show.
  */
 function foreignCatalogModel(candidate: ForeignAgentModel): CatalogAgentModel {
+    // Read from a file on disk, so a speed Happy cannot label is left out rather than trusted.
+    const reported: unknown = candidate.serviceTiers;
+    const serviceTiers = Array.isArray(reported) ? reported.filter(isLabeledServiceTier) : [];
     return {
         providerId: "foreign",
         id: candidate.id,
@@ -504,6 +509,7 @@ function foreignCatalogModel(candidate: ForeignAgentModel): CatalogAgentModel {
         defaultEffort: candidate.defaultEffort,
         contextWindow: candidate.contextWindow,
         autoCompactWindow: candidate.contextWindow,
+        ...(serviceTiers.length === 0 ? {} : { serviceTiers }),
     };
 }
 
