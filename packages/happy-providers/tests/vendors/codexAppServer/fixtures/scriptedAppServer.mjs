@@ -4,6 +4,9 @@
 // prompt naming "asks" starts a subagent whose thread asks before a command and before a Happy
 // tool call, as Codex 0.160.1 does, and the turn's message reports the replies it got. The
 // message of a prompt naming "params" is the thread/start and turn/start parameters it received.
+// `model/list` answers with the models in SCRIPTED_CODEX_MODELS (JSON), in Codex 0.171.0's shape,
+// and every turn/start is appended to the file SCRIPTED_CODEX_LOG names.
+import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -31,8 +34,17 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
             threadStart = message.params;
             return reply({ thread: { id: "t1" }, model: "m", reasoningEffort: null });
         case "model/list":
-            return reply({ data: [], nextCursor: null });
+            return reply({
+                data: JSON.parse(process.env.SCRIPTED_CODEX_MODELS ?? "[]"),
+                nextCursor: null,
+            });
         case "turn/start": {
+            if (process.env.SCRIPTED_CODEX_LOG !== undefined) {
+                appendFileSync(
+                    process.env.SCRIPTED_CODEX_LOG,
+                    `${JSON.stringify(message.params)}\n`,
+                );
+            }
             const text = message.params.input.map((item) => item.text ?? "").join("");
             reply({ turn: { id: "turn1" } });
             let delta = "partial";

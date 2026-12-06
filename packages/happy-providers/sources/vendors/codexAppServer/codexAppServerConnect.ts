@@ -31,12 +31,19 @@ interface CodexModel {
     readonly hidden: boolean;
     readonly supportedReasoningEfforts: readonly { readonly reasoningEffort: string }[];
     readonly defaultReasoningEffort: string;
+    /** The speeds the account may run the model at besides the default, as of Codex 0.171. */
+    readonly serviceTiers?: readonly { readonly id: string }[];
 }
+
+/** The `service_tier` value that sends no tier, so a turn runs at the thread's own speed. */
+const THREAD_TIER = "thread";
 
 interface CodexThread {
     readonly cwd: string;
     model: string | undefined;
     effort: string | undefined;
+    /** The speed asked for each turn, or undefined for the thread's own. */
+    serviceTier: string | undefined;
     mode: Mode;
     /** The running turn and the prompt waiting for it to end. */
     turn:
@@ -198,6 +205,12 @@ class CodexAppServer implements AcpAgentConnection {
         // Codex takes these with the next turn/start, for that turn and the ones after it.
         if (params.configId === "model") thread.model = value;
         if (params.configId === "reasoning_effort") thread.effort = value;
+        if (params.configId === "service_tier") {
+            if (value !== THREAD_TIER && !(await this.#serviceTiers(thread)).includes(value)) {
+                throw new Error("Codex does not offer this speed for the selected model.");
+            }
+            thread.serviceTier = value === THREAD_TIER ? undefined : value;
+        }
         if (params.configId === "mode" && (MODES as readonly string[]).includes(value)) {
             thread.mode = value as Mode;
         }
@@ -207,6 +220,14 @@ class CodexAppServer implements AcpAgentConnection {
     async prompt(params: acp.PromptRequest): Promise<acp.PromptResponse> {
         const thread = this.#thread(params.sessionId);
         if (thread.turn !== undefined) throw new Error("A Codex turn is already running.");
+        // A speed chosen for another model is never sent with this one.
+        const serviceTier = thread.serviceTier;
+        if (
+            serviceTier !== undefined &&
+            !(await this.#serviceTiers(thread)).includes(serviceTier)
+        ) {
+            throw new Error("Codex does not offer this speed for the selected model.");
+        }
         const ended = new Promise<acp.PromptResponse>((resolve, reject) => {
             thread.turn = { id: undefined, resolve, reject, usage: undefined };
         });
@@ -216,6 +237,8 @@ class CodexAppServer implements AcpAgentConnection {
                 input: userInput(params.prompt),
                 ...(thread.model === undefined ? {} : { model: thread.model }),
                 ...(thread.effort === undefined ? {} : { effort: thread.effort }),
+                // For this turn only, so the thread's own speed stays what Codex was told.
+                ...(serviceTier === undefined ? {} : { serviceTierForTurn: serviceTier }),
                 ...turnPolicy(thread.mode, thread.cwd),
             })) as { turn: { id: string } };
             const waiting = thread.turn as CodexThread["turn"];
@@ -276,6 +299,7 @@ class CodexAppServer implements AcpAgentConnection {
             cwd,
             model: started.model,
             effort: started.reasoningEffort ?? undefined,
+            serviceTier: undefined,
             mode: "workspace-write",
             turn: undefined,
         };
@@ -312,6 +336,7 @@ class CodexAppServer implements AcpAgentConnection {
                     _meta: {
                         efforts: model.supportedReasoningEfforts.map((e) => e.reasoningEffort),
                         defaultEffort: model.defaultReasoningEffort,
+                        serviceTiers: (model.serviceTiers ?? []).map((tier) => tier.id),
                     },
                 })),
             },
@@ -324,6 +349,16 @@ class CodexAppServer implements AcpAgentConnection {
                 options: efforts.map((effort) => ({ value: effort, name: effort })),
             },
             {
+                id: "service_tier",
+                name: "Speed",
+                type: "select",
+                currentValue: thread.serviceTier ?? THREAD_TIER,
+                options: [THREAD_TIER, ...(await this.#serviceTiers(thread))].map((tier) => ({
+                    value: tier,
+                    name: tier,
+                })),
+            },
+            {
                 id: "mode",
                 name: "Permissions",
                 category: "mode",
@@ -332,6 +367,13 @@ class CodexAppServer implements AcpAgentConnection {
                 options: MODES.map((mode) => ({ value: mode, name: mode })),
             },
         ] as acp.SessionConfigOption[];
+    }
+
+    /** The speeds Codex reported for the thread's model; none until it has been asked. */
+    async #serviceTiers(thread: CodexThread): Promise<readonly string[]> {
+        this.#models ??= this.#listModels().catch(() => []);
+        const model = (await this.#models).find((candidate) => candidate.model === thread.model);
+        return (model?.serviceTiers ?? []).map((tier) => tier.id);
     }
 
     async #listModels(): Promise<readonly CodexModel[]> {

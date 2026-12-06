@@ -22,7 +22,10 @@ Happy vendor tools: a foreign agent already has its own filesystem and shell. An
 exception: Happy removes its own tools, so Happy hands an `antigravity/` model a Claude-shaped
 shell and file array. The models a type
 lists here are only assumed until the agent reports its own through `modelsFromSelector`; OpenCode
-and the generic `acp` agent assume none. Codex CLI runs the pinned `@openai/codex` this package
+and the generic `acp` agent assume none. Speeds are offered only as the agent reports them: Codex
+CLI offers Fast (`priority`) on the models `model/list` names it for, never on the assumed list,
+and leaves out Ultrafast, which bills credits. A chosen speed is a `required` option, so a turn the
+agent would not run at that speed fails before it is prompted. Codex CLI runs the pinned `@openai/codex` this package
 depends on, else a `codex` on PATH, else the pinned release through `npx`.
 
 Antigravity is started by `antigravityHappyOnly` as `agy acp --agent happy-<random> --add-dir
