@@ -99,6 +99,35 @@ describe("harnesses", () => {
         }
     });
 
+    it("offers Fast on a Codex CLI model only when Codex reported it", async () => {
+        const config = await testConfigRootedAt(
+            await root(),
+            [...ACCOUNTS, "[harnesses.codex_cli]"].join("\n"),
+        );
+        await report(
+            join(config.configuration.paths.agentHome, "foreign-agents", "codex_cli", "codex"),
+            [
+                { ...reported("codex-cli/gpt-6.2-sol", "GPT-6.2 Sol"), serviceTiers: ["priority"] },
+                reported("codex-cli/gpt-6-luna", "GPT-6 Luna"),
+            ],
+        );
+        const menus = Object.fromEntries(
+            config.catalog
+                .filter((model) => model.providerId === "codex")
+                .map((model) => [model.id, model.serviceTierOptions]),
+        );
+        expect(menus["codex-cli/gpt-6.2-sol"]).toEqual([
+            { id: null, label: "Regular" },
+            { id: "priority", label: "Fast" },
+        ]);
+        expect(menus["codex-cli/gpt-6-luna"]).toEqual([{ id: null, label: "Regular" }]);
+        expect(
+            config.offeredModels.find(
+                (model) => model.providerId === "codex" && model.id === "codex-cli/gpt-6.2-sol",
+            )?.serviceTiers,
+        ).toEqual(["priority"]);
+    });
+
     it("runs Claude Code and Codex CLI on the accounts they accept, beside Happy's own models", async () => {
         const config = await testConfigRootedAt(
             await root(),

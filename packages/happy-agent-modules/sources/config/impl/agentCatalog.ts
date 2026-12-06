@@ -493,7 +493,8 @@ export function smartProviderRoute(
 
 /**
  * One foreign agent model in the catalog. A foreign agent compacts its own context, so Happy's
- * automatic compaction is set at the full window rather than ahead of it.
+ * automatic compaction is set at the full window rather than ahead of it. It offers only the
+ * speeds the agent itself reported for the model.
  */
 function foreignCatalogModel(candidate: ForeignAgentModel): CatalogAgentModel {
     return {
@@ -504,6 +505,9 @@ function foreignCatalogModel(candidate: ForeignAgentModel): CatalogAgentModel {
         defaultEffort: candidate.defaultEffort,
         contextWindow: candidate.contextWindow,
         autoCompactWindow: candidate.contextWindow,
+        ...(candidate.serviceTiers === undefined || candidate.serviceTiers.length === 0
+            ? {}
+            : { serviceTiers: candidate.serviceTiers }),
     };
 }
 
