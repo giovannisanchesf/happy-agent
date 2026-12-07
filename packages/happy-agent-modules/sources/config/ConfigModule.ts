@@ -101,7 +101,7 @@ import {
     type ProviderLoginLocation,
     type ProviderLoginTimes,
 } from "./impl/readProviderLogin.js";
-import { refreshForeignAgentModels } from "./impl/foreignAgentModels.js";
+import { forgetForeignAgentModels, refreshForeignAgentModels } from "./impl/foreignAgentModels.js";
 import { refreshOpenAICompatibleMetadata } from "./impl/openAICompatibleModels.js";
 import { readAntigravityUsage, type HarnessUsageWindow } from "./impl/harnessUsage.js";
 import {
@@ -3478,9 +3478,10 @@ export class ConfigModule implements AgentModule {
             listener(providerId, { kind: "signed_in" }),
         );
         // Another sign-in may serve other models and speeds, so the previous login's report is
-        // dropped before the account is asked again.
+        // dropped, even while the account is off, before the account is asked again.
+        this.#forgetForeignAgentModels(providerId);
         if (this.#foreignModelsContext !== undefined) {
-            this.#refreshForeignAgentModels(this.#foreignModelsContext, providerId, true);
+            this.#refreshForeignAgentModels(this.#foreignModelsContext, providerId);
         }
     }
 
@@ -4239,7 +4240,7 @@ export class ConfigModule implements AgentModule {
      * an agent answers, its catalog is the last answer it gave or its curated list. A daemon with
      * a test-owned catalog never starts one.
      */
-    #refreshForeignAgentModels(ctx: Context, only?: string, forget = false): void {
+    #refreshForeignAgentModels(ctx: Context, only?: string): void {
         if (this.#scripted !== undefined) return;
         this.#foreignModelsContext = ctx;
         for (const route of foreignAgentRoutes(this.configuration)) {
@@ -4248,12 +4249,30 @@ export class ConfigModule implements AgentModule {
             const id = route.providerId;
             // What the agent reports can change the speeds its models offer, so clients that
             // already read the catalog are told, as for any other change in eligibility.
-            void refreshForeignAgentModels(this.configuration, route, { forget }).then(
+            void refreshForeignAgentModels(this.configuration, route).then(
                 (changed) => {
                     if (changed) this.#serviceTiersChanged();
                 },
                 (error: unknown) => {
                     ctx.log.warn(`Could not read the models of provider "${id}": ${String(error)}`);
+                },
+            );
+        }
+    }
+
+    /** Drop what an account's foreign agents reported, and tell clients when anything was dropped. */
+    #forgetForeignAgentModels(providerId: string): void {
+        if (this.#scripted !== undefined) return;
+        for (const route of foreignAgentRoutes(this.configuration)) {
+            if (route.providerId !== providerId) continue;
+            void forgetForeignAgentModels(this.configuration, route).then(
+                (forgot) => {
+                    if (forgot) this.#serviceTiersChanged();
+                },
+                (error: unknown) => {
+                    this.#foreignModelsContext?.log.warn(
+                        `Could not drop the models of provider "${providerId}": ${String(error)}`,
+                    );
                 },
             );
         }

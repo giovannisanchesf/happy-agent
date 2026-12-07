@@ -113,55 +113,71 @@ function reportedModels(path: string): readonly ForeignAgentModel[] | undefined 
     }
 }
 
-/** The latest ask per report file; an answer to an older one is dropped. */
-const asks = new Map<string, number>();
-let nextAsk = 0;
+/** The work on each report file, one change at a time, so no answer lands out of order. */
+const queues = new Map<string, Promise<unknown>>();
+
+function inTurn<T>(path: string, work: () => Promise<T>): Promise<T> {
+    const turn = (queues.get(path) ?? Promise.resolve()).then(work, work);
+    const settled = turn.then(
+        () => undefined,
+        () => undefined,
+    );
+    queues.set(path, settled);
+    void settled.then(() => {
+        if (queues.get(path) === settled) queues.delete(path);
+    });
+    return turn;
+}
+
+/**
+ * Drop what the agent last reported, because the account signed in to another login whose models
+ * and speeds may differ; until the agent answers again its assumed list stands. True when a
+ * report was dropped.
+ */
+export function forgetForeignAgentModels(
+    configuration: HappyAgentConfiguration,
+    route: ForeignAgentRoute,
+): Promise<boolean> {
+    const path = modelsPath(configuration.paths.agentHome, route);
+    return inTurn(path, async () => {
+        try {
+            statSync(path);
+        } catch {
+            return false;
+        }
+        await rm(path, { force: true });
+        return true;
+    });
+}
 
 /**
  * Ask the agent which models its signed-in account serves and remember the answer. An agent that
- * reports none, or cannot be asked, keeps what was known, unless `forget` drops it first because
- * the account signed in to another login. Only the newest ask for a route is remembered. True
- * when the remembered answer changed.
+ * reports none, or cannot be asked, keeps what was known. Asks for one account run in turn, after
+ * any earlier ask or drop. True when the remembered answer changed.
  */
-export async function refreshForeignAgentModels(
+export function refreshForeignAgentModels(
     configuration: HappyAgentConfiguration,
     route: ForeignAgentRoute,
-    options: { readonly forget?: boolean } = {},
 ): Promise<boolean> {
     const agentHome = configuration.paths.agentHome;
     const path = modelsPath(agentHome, route);
-    const ask = ++nextAsk;
-    asks.set(path, ask);
-    let forgot = false;
-    if (options.forget === true) {
+    return inTurn(path, async () => {
+        const cwd = join(foreignAgentDirectory(agentHome, route), "detached");
+        await mkdir(cwd, { recursive: true, mode: 0o700 });
+        const values = await acpDiscoverModels(route.agent.connect(foreignAgentStart(route)), cwd);
+        // Written as it will be read, so the daemon never keeps what it would then refuse.
+        const models = usableReportedModels(route.agent.modelsFromSelector(values));
+        if (models === undefined) return false;
+        const next = JSON.stringify(models);
         try {
-            statSync(path);
-            await rm(path, { force: true });
-            forgot = true;
+            if (readFileSync(path, "utf8") === next) return false;
         } catch {
-            // Nothing was remembered.
+            // Written below.
         }
-    }
-    const cwd = join(foreignAgentDirectory(agentHome, route), "detached");
-    await mkdir(cwd, { recursive: true, mode: 0o700 });
-    const values = await acpDiscoverModels(route.agent.connect(foreignAgentStart(route)), cwd);
-    if (asks.get(path) !== ask) return forgot;
-    // Written as it will be read, so the daemon never keeps what it would then refuse.
-    const models = usableReportedModels(route.agent.modelsFromSelector(values));
-    if (models === undefined) return forgot;
-    const next = JSON.stringify(models);
-    try {
-        if (readFileSync(path, "utf8") === next) return forgot;
-    } catch {
-        // Written below.
-    }
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${process.pid}.${ask}.tmp`;
-    await writeFile(temporary, next, { mode: 0o600 });
-    if (asks.get(path) !== ask) {
-        await rm(temporary, { force: true });
-        return forgot;
-    }
-    await rename(temporary, path);
-    return true;
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        const temporary = `${path}.${process.pid}.tmp`;
+        await writeFile(temporary, next, { mode: 0o600 });
+        await rename(temporary, path);
+        return true;
+    });
 }

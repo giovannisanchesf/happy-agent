@@ -271,6 +271,46 @@ describe("harnesses", () => {
         }
     }, 30_000);
 
+    it("drops the previous login's speeds when the account signs in again, even while it is off", async () => {
+        const config = await testConfigRootedAt(
+            await root(),
+            [...ACCOUNTS, "[harnesses.codex_cli]"].join("\n"),
+        );
+        await report(
+            join(config.configuration.paths.agentHome, "foreign-agents", "codex_cli", "codex"),
+            [{ ...reported("codex-cli/gpt-6.2-sol", "GPT-6.2 Sol"), serviceTiers: ["priority"] }],
+        );
+        vi.spyOn(config, "refreshProviderCredentials").mockResolvedValue();
+        vi.spyOn(config, "refreshProviderServiceTiers").mockResolvedValue();
+        const sol = () =>
+            config.catalog.find(
+                (model) => model.providerId === "codex" && model.id === "codex-cli/gpt-6.2-sol",
+            )?.serviceTierOptions;
+        expect(sol()).toEqual([
+            { id: null, label: "Regular" },
+            { id: "priority", label: "Fast" },
+        ]);
+        config.setProviderEnabled("codex", false);
+        const ctx = createRootContext().named("foreign-models-test");
+        const changed = vi.fn();
+        const unsubscribe = config.onProviderServiceTiersChanged(changed);
+        try {
+            await config.beforeStart().afterStart?.(ctx, {} as never);
+            await config.adoptProviderSignIn(
+                ctx,
+                "codex",
+                config.providerSignInDirectory("codex", "attempt2"),
+            );
+            await vi.waitFor(() => {
+                expect(changed).toHaveBeenCalled();
+                expect(sol()).toEqual([{ id: null, label: "Regular" }]);
+            });
+        } finally {
+            unsubscribe();
+            config.closeProviders();
+        }
+    });
+
     it("leaves out a reported model whose default effort it does not offer", async () => {
         const config = await testConfigRootedAt(
             await root(),

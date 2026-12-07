@@ -10,6 +10,7 @@ import {
 } from "../../sources/config/impl/createForeignAgentProvider.js";
 import {
     foreignAgentModels,
+    forgetForeignAgentModels,
     refreshForeignAgentModels,
 } from "../../sources/config/impl/foreignAgentModels.js";
 import { testConfigRootedAt } from "../support/configModule.js";
@@ -89,13 +90,12 @@ describe("foreign agent model reports", () => {
         const before = scripted(route, [model(["priority"])]);
         const after = scripted(route, [model()]);
         const older = refreshForeignAgentModels(config.configuration, before.route);
-        const newer = refreshForeignAgentModels(config.configuration, after.route, {
-            forget: true,
-        });
+        const forgot = forgetForeignAgentModels(config.configuration, after.route);
+        const newer = refreshForeignAgentModels(config.configuration, after.route);
+        // The new login answers first; the old one's answer arrives afterwards.
         after.answer();
-        await newer;
         before.answer();
-        await older;
+        await Promise.all([older, forgot, newer]);
         expect(tiers()).toBeUndefined();
     });
 
@@ -106,11 +106,11 @@ describe("foreign agent model reports", () => {
         await refreshForeignAgentModels(config.configuration, first.route);
         expect(tiers()).toEqual(["priority"]);
 
+        expect(await forgetForeignAgentModels(config.configuration, route)).toBe(true);
         const empty = scripted(route, []);
         empty.answer();
-        expect(
-            await refreshForeignAgentModels(config.configuration, empty.route, { forget: true }),
-        ).toBe(true);
+        expect(await refreshForeignAgentModels(config.configuration, empty.route)).toBe(false);
         expect(tiers()).toBeUndefined();
+        expect(await forgetForeignAgentModels(config.configuration, route)).toBe(false);
     });
 });
