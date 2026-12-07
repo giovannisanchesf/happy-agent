@@ -160,8 +160,10 @@ same accounts. Agents with their own login (`antigravity`, `opencode`, `acp`) be
 entries under their harness ID while the layers merge, so the registry, enablement, names, and
 catalog treat them as accounts. `impl/createForeignAgentProvider.ts` turns each harness × account
 pair into a route; the registry sends a model with a foreign prefix to that route's agent. Foreign
-agents are the one exception to the curated list: each reports its own models when the daemon
-starts (`impl/foreignAgentModels.ts`), cached per route, with the built-in list until it answers.
+agents are the one exception to the curated list: each reports its own models and speeds when the
+daemon starts, when its account is turned on, and after the account signs in again
+(`impl/foreignAgentModels.ts`), cached per route, with the built-in list until it answers. A sign-in
+drops the previous login's report at once.
 
 A foreign agent keeps its own permission system. When it asks before an action that the agent's
 permission mode leaves open, the route hands the ask, named after the harness, to whatever module

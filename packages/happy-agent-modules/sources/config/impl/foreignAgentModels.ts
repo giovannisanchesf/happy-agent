@@ -115,6 +115,8 @@ function reportedModels(path: string): readonly ForeignAgentModel[] | undefined 
 
 /** The work on each report file, one change at a time, so no answer lands out of order. */
 const queues = new Map<string, Promise<unknown>>();
+/** How many times each report was dropped; an ask started before a drop never writes. */
+const drops = new Map<string, number>();
 
 function inTurn<T>(path: string, work: () => Promise<T>): Promise<T> {
     const turn = (queues.get(path) ?? Promise.resolve()).then(work, work);
@@ -131,23 +133,23 @@ function inTurn<T>(path: string, work: () => Promise<T>): Promise<T> {
 
 /**
  * Drop what the agent last reported, because the account signed in to another login whose models
- * and speeds may differ; until the agent answers again its assumed list stands. True when a
+ * and speeds may differ; until the agent answers again its assumed list stands. It takes effect at
+ * once, without waiting for an ask already running, whose answer is then discarded. True when a
  * report was dropped.
  */
-export function forgetForeignAgentModels(
+export async function forgetForeignAgentModels(
     configuration: HappyAgentConfiguration,
     route: ForeignAgentRoute,
 ): Promise<boolean> {
     const path = modelsPath(configuration.paths.agentHome, route);
-    return inTurn(path, async () => {
-        try {
-            statSync(path);
-        } catch {
-            return false;
-        }
-        await rm(path, { force: true });
-        return true;
-    });
+    drops.set(path, (drops.get(path) ?? 0) + 1);
+    try {
+        statSync(path);
+    } catch {
+        return false;
+    }
+    await rm(path, { force: true });
+    return true;
 }
 
 /**
@@ -161,10 +163,14 @@ export function refreshForeignAgentModels(
 ): Promise<boolean> {
     const agentHome = configuration.paths.agentHome;
     const path = modelsPath(agentHome, route);
+    // Taken when the ask is made, not when its turn comes, so a drop after it always wins.
+    const dropped = drops.get(path) ?? 0;
+    const current = (): boolean => (drops.get(path) ?? 0) === dropped;
     return inTurn(path, async () => {
         const cwd = join(foreignAgentDirectory(agentHome, route), "detached");
         await mkdir(cwd, { recursive: true, mode: 0o700 });
         const values = await acpDiscoverModels(route.agent.connect(foreignAgentStart(route)), cwd);
+        if (!current()) return false;
         // Written as it will be read, so the daemon never keeps what it would then refuse.
         const models = usableReportedModels(route.agent.modelsFromSelector(values));
         if (models === undefined) return false;
@@ -177,6 +183,11 @@ export function refreshForeignAgentModels(
         await mkdir(dirname(path), { recursive: true, mode: 0o700 });
         const temporary = `${path}.${process.pid}.tmp`;
         await writeFile(temporary, next, { mode: 0o600 });
+        // Checked with no wait before the rename starts, so a drop cannot slip in between.
+        if (!current()) {
+            await rm(temporary, { force: true });
+            return false;
+        }
         await rename(temporary, path);
         return true;
     });

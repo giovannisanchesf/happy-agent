@@ -698,8 +698,9 @@ every model, and a report with nothing usable leaves the assumed list in place. 
 Happy has no label for is left out rather than failing the whole catalog. The agent is asked at
 start, when its account is turned on later, and when the account signs in again, since another
 login may serve other models and speeds; that sign-in drops the previous login's report and tells
-clients, even while the account is off. Asks and drops for one account run in turn, so an older
-answer can never land after a newer one and bring back the speeds of a login that is gone; a changed answer raises the same notification as any
+clients, even while the account is off. Asks for one account run in turn, and a drop takes effect at
+once and voids every ask made before it, so an older answer can never land after a newer one or
+bring back the speeds of a login that is gone; a changed answer raises the same notification as any
 other change in speed eligibility, so clients that already read the catalog see the new menu. A
 reported model whose default effort is not among its efforts is left out. The provider sends a
 chosen speed only when the agent advertises it for the model and fails the turn otherwise.

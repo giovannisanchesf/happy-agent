@@ -99,6 +99,22 @@ describe("foreign agent model reports", () => {
         expect(tiers()).toBeUndefined();
     });
 
+    it("drops the previous login's report at once, even while an older ask is still running", async () => {
+        const { config, route, tiers } = await setup();
+        const first = scripted(route, [model(["priority"])]);
+        first.answer();
+        await refreshForeignAgentModels(config.configuration, first.route);
+        expect(tiers()).toEqual(["priority"]);
+
+        const slow = scripted(route, [model(["priority"])]);
+        const older = refreshForeignAgentModels(config.configuration, slow.route);
+        expect(await forgetForeignAgentModels(config.configuration, route)).toBe(true);
+        expect(tiers()).toBeUndefined();
+        slow.answer();
+        await older;
+        expect(tiers()).toBeUndefined();
+    });
+
     it("forgets the previous login's report when the new login reports nothing usable", async () => {
         const { config, route, tiers } = await setup();
         const first = scripted(route, [model(["priority"])]);
