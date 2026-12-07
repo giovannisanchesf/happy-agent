@@ -3477,9 +3477,10 @@ export class ConfigModule implements AgentModule {
         this.#report(this.#loginListeners, (listener) =>
             listener(providerId, { kind: "signed_in" }),
         );
-        // Another sign-in may serve other models and speeds than the account reported before.
+        // Another sign-in may serve other models and speeds, so the previous login's report is
+        // dropped before the account is asked again.
         if (this.#foreignModelsContext !== undefined) {
-            this.#refreshForeignAgentModels(this.#foreignModelsContext, providerId);
+            this.#refreshForeignAgentModels(this.#foreignModelsContext, providerId, true);
         }
     }
 
@@ -4238,7 +4239,7 @@ export class ConfigModule implements AgentModule {
      * an agent answers, its catalog is the last answer it gave or its curated list. A daemon with
      * a test-owned catalog never starts one.
      */
-    #refreshForeignAgentModels(ctx: Context, only?: string): void {
+    #refreshForeignAgentModels(ctx: Context, only?: string, forget = false): void {
         if (this.#scripted !== undefined) return;
         this.#foreignModelsContext = ctx;
         for (const route of foreignAgentRoutes(this.configuration)) {
@@ -4247,7 +4248,7 @@ export class ConfigModule implements AgentModule {
             const id = route.providerId;
             // What the agent reports can change the speeds its models offer, so clients that
             // already read the catalog are told, as for any other change in eligibility.
-            void refreshForeignAgentModels(this.configuration, route).then(
+            void refreshForeignAgentModels(this.configuration, route, { forget }).then(
                 (changed) => {
                     if (changed) this.#serviceTiersChanged();
                 },

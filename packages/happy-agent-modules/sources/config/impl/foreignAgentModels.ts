@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { Type } from "@sinclair/typebox";
@@ -113,31 +113,55 @@ function reportedModels(path: string): readonly ForeignAgentModel[] | undefined 
     }
 }
 
+/** The latest ask per report file; an answer to an older one is dropped. */
+const asks = new Map<string, number>();
+let nextAsk = 0;
+
 /**
  * Ask the agent which models its signed-in account serves and remember the answer. An agent that
- * reports none, or cannot be asked, keeps what was known. True when the remembered answer changed.
+ * reports none, or cannot be asked, keeps what was known, unless `forget` drops it first because
+ * the account signed in to another login. Only the newest ask for a route is remembered. True
+ * when the remembered answer changed.
  */
 export async function refreshForeignAgentModels(
     configuration: HappyAgentConfiguration,
     route: ForeignAgentRoute,
+    options: { readonly forget?: boolean } = {},
 ): Promise<boolean> {
     const agentHome = configuration.paths.agentHome;
+    const path = modelsPath(agentHome, route);
+    const ask = ++nextAsk;
+    asks.set(path, ask);
+    let forgot = false;
+    if (options.forget === true) {
+        try {
+            statSync(path);
+            await rm(path, { force: true });
+            forgot = true;
+        } catch {
+            // Nothing was remembered.
+        }
+    }
     const cwd = join(foreignAgentDirectory(agentHome, route), "detached");
     await mkdir(cwd, { recursive: true, mode: 0o700 });
     const values = await acpDiscoverModels(route.agent.connect(foreignAgentStart(route)), cwd);
+    if (asks.get(path) !== ask) return forgot;
     // Written as it will be read, so the daemon never keeps what it would then refuse.
     const models = usableReportedModels(route.agent.modelsFromSelector(values));
-    if (models === undefined) return false;
-    const path = modelsPath(agentHome, route);
+    if (models === undefined) return forgot;
     const next = JSON.stringify(models);
     try {
-        if (readFileSync(path, "utf8") === next) return false;
+        if (readFileSync(path, "utf8") === next) return forgot;
     } catch {
         // Written below.
     }
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${process.pid}.tmp`;
+    const temporary = `${path}.${process.pid}.${ask}.tmp`;
     await writeFile(temporary, next, { mode: 0o600 });
+    if (asks.get(path) !== ask) {
+        await rm(temporary, { force: true });
+        return forgot;
+    }
     await rename(temporary, path);
     return true;
 }
