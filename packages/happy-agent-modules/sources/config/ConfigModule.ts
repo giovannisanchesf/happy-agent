@@ -1954,6 +1954,11 @@ export class ConfigModule implements AgentModule {
     readonly #defaultModelListeners = new Set<() => void>();
     readonly #serviceTiers = new ProviderServiceTiers(() => this.#serviceTiersChanged());
     #serviceTierRefresh: Promise<void> | undefined;
+    /**
+     * The runtime's context, kept once foreign agents were first asked for their models, so an
+     * account turned on or signed in again later is asked too rather than waiting for a restart.
+     */
+    #foreignModelsContext: Context | undefined;
     readonly #providerEnabled = new Map<string, boolean>();
     readonly #mcpLock: AsyncLock = asyncLock({ reentry: "allow" });
     readonly #runtimeLock: AsyncLock = asyncLock({ reentry: "allow" });
@@ -3226,8 +3231,12 @@ export class ConfigModule implements AgentModule {
         if (!this.#providerEnabled.has(providerId)) {
             throw new Error(`Provider "${providerId}" is not configured.`);
         }
+        const wasEnabled = this.#providerEnabled.get(providerId);
         this.#providerEnabled.set(providerId, enabled);
         if (!enabled) this.#serviceTiers.clear(providerId);
+        if (enabled && wasEnabled !== true && this.#foreignModelsContext !== undefined) {
+            this.#refreshForeignAgentModels(this.#foreignModelsContext, providerId);
+        }
         this.#providerEnablement?.setEnabled(providerId, enabled);
     }
 
@@ -3468,6 +3477,10 @@ export class ConfigModule implements AgentModule {
         this.#report(this.#loginListeners, (listener) =>
             listener(providerId, { kind: "signed_in" }),
         );
+        // Another sign-in may serve other models and speeds than the account reported before.
+        if (this.#foreignModelsContext !== undefined) {
+            this.#refreshForeignAgentModels(this.#foreignModelsContext, providerId);
+        }
     }
 
     /**
@@ -4225,9 +4238,11 @@ export class ConfigModule implements AgentModule {
      * an agent answers, its catalog is the last answer it gave or its curated list. A daemon with
      * a test-owned catalog never starts one.
      */
-    #refreshForeignAgentModels(ctx: Context): void {
+    #refreshForeignAgentModels(ctx: Context, only?: string): void {
         if (this.#scripted !== undefined) return;
+        this.#foreignModelsContext = ctx;
         for (const route of foreignAgentRoutes(this.configuration)) {
+            if (only !== undefined && route.providerId !== only) continue;
             if (!this.isProviderEnabled(route.providerId)) continue;
             const id = route.providerId;
             // What the agent reports can change the speeds its models offer, so clients that

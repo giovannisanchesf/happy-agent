@@ -695,8 +695,10 @@ the assumed list before the agent answers offers none, and no curated or account
 Each reported model is checked on its own with a TypeBox schema, both before `models.json` is
 written and when it is read, so one malformed entry is left out instead of costing the harness
 every model, and a report with nothing usable leaves the assumed list in place. A reported tier
-Happy has no label for is left out rather than failing the whole catalog. The agent is asked once
-per start, so a changed answer raises the same notification as any other change in speed
-eligibility, and clients that already read the catalog see the new menu. The provider sends a
+Happy has no label for is left out rather than failing the whole catalog. The agent is asked at
+start, when its account is turned on later, and when the account signs in again, since another
+login may serve other models and speeds; a changed answer raises the same notification as any
+other change in speed eligibility, so clients that already read the catalog see the new menu. A
+reported model whose default effort is not among its efforts is left out. The provider sends a
 chosen speed only when the agent advertises it for the model and fails the turn otherwise.
 Regular sends no speed, so that turn runs at the agent's own configured speed.

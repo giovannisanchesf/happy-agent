@@ -50,6 +50,8 @@ function usableReportedModels(report: unknown): readonly ForeignAgentModel[] | u
     if (!Array.isArray(report)) return undefined;
     const models = report
         .filter((model) => Value.Check(reportedModelSchema, model))
+        // A default the model does not offer would be announced and then refused.
+        .filter((model) => model.effortLevels.includes(model.defaultEffort))
         .map((model) => (model.name.length === 0 ? { ...model, name: model.id } : model));
     return models.length === 0 ? undefined : models;
 }

@@ -233,6 +233,63 @@ describe("harnesses", () => {
         }
     }, 30_000);
 
+    it("asks Codex CLI for its models again when its account is turned on after startup", async () => {
+        const server = fileURLToPath(
+            new URL("./fixtures/codexAppServerWithFast.mjs", import.meta.url),
+        );
+        const config = await testConfigRootedAt(
+            await root(),
+            [
+                ...ACCOUNTS,
+                "[harnesses.codex_cli]",
+                `command = ${JSON.stringify(process.execPath)}`,
+                `args = [${JSON.stringify(server)}]`,
+            ].join("\n"),
+        );
+        vi.spyOn(config, "refreshProviderCredentials").mockResolvedValue();
+        vi.spyOn(config, "refreshProviderServiceTiers").mockResolvedValue();
+        const sol = () =>
+            config.catalog.find(
+                (model) => model.providerId === "codex" && model.id === "codex-cli/gpt-6.2-sol",
+            )?.serviceTierOptions;
+        config.setProviderEnabled("codex", false);
+        try {
+            await config
+                .beforeStart()
+                .afterStart?.(createRootContext().named("foreign-models-test"), {} as never);
+            config.setProviderEnabled("codex", true);
+            await vi.waitFor(
+                () =>
+                    expect(sol()).toEqual([
+                        { id: null, label: "Regular" },
+                        { id: "priority", label: "Fast" },
+                    ]),
+                { timeout: 10_000 },
+            );
+        } finally {
+            config.closeProviders();
+        }
+    }, 30_000);
+
+    it("leaves out a reported model whose default effort it does not offer", async () => {
+        const config = await testConfigRootedAt(
+            await root(),
+            [...ACCOUNTS, "[harnesses.codex_cli]"].join("\n"),
+        );
+        await report(
+            join(config.configuration.paths.agentHome, "foreign-agents", "codex_cli", "codex"),
+            [
+                reported("codex-cli/gpt-7-luna", "GPT-7 Luna"),
+                { ...reported("codex-cli/odd", "Odd"), defaultEffort: "max" },
+            ],
+        );
+        const offered = config.offeredModels
+            .filter((model) => model.providerId === "codex" && model.id.startsWith("codex-cli/"))
+            .map((model) => model.id);
+        expect(offered).toContain("codex-cli/gpt-7-luna");
+        expect(offered).not.toContain("codex-cli/odd");
+    });
+
     it("runs Claude Code and Codex CLI on the accounts they accept, beside Happy's own models", async () => {
         const config = await testConfigRootedAt(
             await root(),
