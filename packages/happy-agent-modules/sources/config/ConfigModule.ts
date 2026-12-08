@@ -219,6 +219,27 @@ const MAX_TOOL_RESULT_RETENTION_DAYS = 36_500;
 const MAX_MCP_TIMEOUT_SECONDS = 600;
 const MAX_LOCAL_CREDENTIAL_FILE_BYTES = 256 * 1024;
 const DEFAULT_TAILCAT_PORT = 24_779;
+const DEFAULT_RUFLO_MAX_AGENTS = 4;
+const DEFAULT_RUFLO_MAX_OPERATIONS_PER_HOUR = 120;
+const RUFLO_MAX_AGENTS_LIMIT = 64;
+const RUFLO_MAX_OPERATIONS_PER_HOUR_LIMIT = 100_000;
+const RUFLO_MAX_PROJECTS = 256;
+/** A project is named by its Happy project ID or the absolute path of its repository. */
+const rufloProjectSchema = Type.String({ maxLength: 4_096, minLength: 1 });
+const rufloSettingsSchema = Type.Object(
+    {
+        enabled: Type.Boolean(),
+        maxAgents: Type.Integer({ maximum: RUFLO_MAX_AGENTS_LIMIT, minimum: 1 }),
+        maxOperationsPerHour: Type.Integer({
+            maximum: RUFLO_MAX_OPERATIONS_PER_HOUR_LIMIT,
+            minimum: 1,
+        }),
+        projects: Type.Array(rufloProjectSchema, { maxItems: RUFLO_MAX_PROJECTS }),
+    },
+    { additionalProperties: false },
+);
+/** `[feature.ruflo]`: the machine's switch for the optional Ruflo coordinator, and its limits. */
+export type RufloSettings = Static<typeof rufloSettingsSchema>;
 const DEFAULT_MOBILE_CONNECTOR_PORT = 24_781;
 const TAILCAT_EXPOSURE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/u;
 const PROVIDER_CREDENTIAL_REFRESH_INTERVAL_MS = 3 * 60 * 60 * 1_000;
@@ -737,6 +758,28 @@ const partialValuesSchema = Type.Object(
                             { additionalProperties: false },
                         ),
                     ),
+                    ruflo: Type.Optional(
+                        Type.Object(
+                            {
+                                enabled: Type.Optional(Type.Boolean()),
+                                max_agents: Type.Optional(
+                                    Type.Integer({ maximum: RUFLO_MAX_AGENTS_LIMIT, minimum: 1 }),
+                                ),
+                                max_operations_per_hour: Type.Optional(
+                                    Type.Integer({
+                                        maximum: RUFLO_MAX_OPERATIONS_PER_HOUR_LIMIT,
+                                        minimum: 1,
+                                    }),
+                                ),
+                                projects: Type.Optional(
+                                    Type.Array(rufloProjectSchema, {
+                                        maxItems: RUFLO_MAX_PROJECTS,
+                                    }),
+                                ),
+                            },
+                            { additionalProperties: false },
+                        ),
+                    ),
                     tailcat: Type.Optional(
                         Type.Object(
                             {
@@ -1186,6 +1229,7 @@ const resolvedValuesSchema = Type.Object(
                     },
                     { additionalProperties: false },
                 ),
+                ruflo: rufloSettingsSchema,
                 tailcat: Type.Object(
                     {
                         enabled: Type.Boolean(),
@@ -1517,6 +1561,7 @@ const pathSchemaSet = Type.Object(
         observationHome: pathSchema,
         pidPath: pathSchema,
         publicHome: pathSchema,
+        rufloHome: pathSchema,
         runtimeConfigPath: pathSchema,
         securityPath: pathSchema,
         skillsHome: pathSchema,
@@ -1632,6 +1677,12 @@ const DEFAULT_VALUES: HappyAgentConfigValues = {
         mobileConnector: {
             enabled: true,
             port: DEFAULT_MOBILE_CONNECTOR_PORT,
+        },
+        ruflo: {
+            enabled: false,
+            maxAgents: DEFAULT_RUFLO_MAX_AGENTS,
+            maxOperationsPerHour: DEFAULT_RUFLO_MAX_OPERATIONS_PER_HOUR,
+            projects: [],
         },
         tailcat: { enabled: false, port: DEFAULT_TAILCAT_PORT },
         team: {
@@ -1975,6 +2026,7 @@ export class ConfigModule implements AgentModule {
     #providers: AgentProviders | undefined;
     #sourceProviders: AgentProviders | undefined;
     #tailcatEnabled: boolean;
+    #ruflo: RufloSettings;
     #connections: Record<string, RemoteConnectionEntry>;
     #instanceId: string | undefined;
     #peerMessaging: PeerMessagingConfig;
@@ -2318,6 +2370,7 @@ export class ConfigModule implements AgentModule {
         this.#scripted = scripted;
         this.#environment = environment;
         this.#tailcatEnabled = configuration.values.feature.tailcat.enabled;
+        this.#ruflo = structuredClone(configuration.values.feature.ruflo);
         this.#connections = structuredClone(configuration.values.connections ?? {});
         this.#peerMessaging = structuredClone(configuration.values.peer_messaging ?? {});
         for (const id of Object.keys(configuration.values.providers)) {
@@ -2879,6 +2932,34 @@ export class ConfigModule implements AgentModule {
             return { type: selection.type, token: credential.credential.apiKey };
         }
         throw new Error("The selected account does not hold the requested voice credential type.");
+    }
+
+    /**
+     * The machine's Ruflo switch and limits, including live runtime mutations. Off unless the
+     * person at this machine turned it on; it outranks every conversation's own choice.
+     */
+    get rufloSettings(): RufloSettings {
+        return this.#ruflo;
+    }
+
+    /** Atomically persist and publish the machine's live Ruflo switch. */
+    async updateRuntimeRufloEnabled(ctx: Context, enabled: boolean): Promise<void> {
+        await this.#runtimeLock.runInLock(ctx, async () => {
+            const next = structuredClone(this.#runtimeValues);
+            next.feature = {
+                ...next.feature,
+                ruflo: {
+                    ...next.feature?.ruflo,
+                    enabled,
+                },
+            };
+            if (!Value.Check(partialValuesSchema, next)) {
+                throw new Error("The generated runtime configuration is invalid.");
+            }
+            await writeRuntimeConfigurationFile(this.configuration.paths.runtimeConfigPath, next);
+            this.#runtimeValues = next;
+            this.#ruflo = { ...this.#ruflo, enabled };
+        });
     }
 
     /** The current daemon-owned Tailcat setting, including live runtime mutations. */
@@ -5202,6 +5283,8 @@ function derivePaths(input: HappyAgentConfigurationInput): HappyAgentConfigurati
         observationHome,
         pidPath: join(agentHome, "daemon.pid"),
         publicHome,
+        // Everything Ruflo owns on this machine, so one removal undoes it: see the ruflo module.
+        rufloHome: join(agentHome, "ruflo"),
         runtimeConfigPath: join(agentHome, "runtime.toml"),
         securityPath: join(configHome, "SECURITY.md"),
         // The native skills this release ships, installed and kept current by daemon startup.
@@ -5289,6 +5372,9 @@ function mergeValues(...partials: readonly PartialValues[]): HappyAgentConfigVal
         }
         if (partial.feature?.mobile_connector !== undefined) {
             Object.assign(merged.feature.mobileConnector, partial.feature.mobile_connector);
+        }
+        if (partial.feature?.ruflo !== undefined) {
+            Object.assign(merged.feature.ruflo, normalizeRuflo(partial.feature.ruflo));
         }
         if (partial.feature?.tailcat !== undefined) {
             Object.assign(merged.feature.tailcat, partial.feature.tailcat);
@@ -5462,8 +5548,32 @@ function normalizeFeature(value: NonNullable<PartialValues["feature"]>): Record<
         ...(value.mobile_connector === undefined
             ? {}
             : { mobile_connector: { ...value.mobile_connector } }),
+        ...(value.ruflo === undefined
+            ? {}
+            : {
+                  ruflo: {
+                      ...value.ruflo,
+                      ...(value.ruflo.projects === undefined
+                          ? {}
+                          : { projects: [...value.ruflo.projects] }),
+                  },
+              }),
         ...(value.tailcat === undefined ? {} : { tailcat: { ...value.tailcat } }),
         ...(value.team === undefined ? {} : { team: normalizeTeam(value.team) }),
+    };
+}
+
+/** `[feature.ruflo]` in its resolved camel-case shape, holding only what was written. */
+function normalizeRuflo(
+    value: NonNullable<NonNullable<PartialValues["feature"]>["ruflo"]>,
+): Partial<RufloSettings> {
+    return {
+        ...(value.enabled === undefined ? {} : { enabled: value.enabled }),
+        ...(value.max_agents === undefined ? {} : { maxAgents: value.max_agents }),
+        ...(value.max_operations_per_hour === undefined
+            ? {}
+            : { maxOperationsPerHour: value.max_operations_per_hour }),
+        ...(value.projects === undefined ? {} : { projects: [...value.projects] }),
     };
 }
 
@@ -6114,6 +6224,8 @@ function withoutProjectMachineSettings(values: PartialValues): PartialValues {
         claude_entrypoint_label: _claudeEntrypointLabel,
         // A repository must not open, move, or close this machine's phone connection socket.
         mobile_connector: _mobileConnector,
+        // Only the person at this machine turns Ruflo on or widens its limits; a repository never does.
+        ruflo: _ruflo,
         tailcat: _tailcat,
         team: _team,
         ...projectFeature
@@ -6229,6 +6341,19 @@ function calculateProvenance(...sources: readonly PartialValues[]): Record<strin
                     }
                     if (feature.mobile_connector.port !== undefined) {
                         result["feature.mobileConnector.port"] = name;
+                    }
+                }
+                if (feature?.ruflo !== undefined) {
+                    result["feature.ruflo"] = name;
+                    for (const key of [
+                        "enabled",
+                        "max_agents",
+                        "max_operations_per_hour",
+                        "projects",
+                    ] as const) {
+                        if (feature.ruflo[key] !== undefined) {
+                            result[`feature.ruflo.${key}`] = name;
+                        }
                     }
                 }
                 if (feature?.tailcat !== undefined) {
@@ -6389,6 +6514,25 @@ function readFeature(
                 mobileConnector[connectorKey] = connectorValue;
             }
             result.mobile_connector = mobileConnector;
+            continue;
+        }
+        if (key === "ruflo") {
+            if (!isTable(item)) throw new Error("feature.ruflo must be a TOML table.");
+            assertTableSize(item, "feature.ruflo");
+            const ruflo: Record<string, unknown> = {};
+            for (const [rufloKey, rufloValue] of Object.entries(item)) {
+                if (
+                    rufloKey !== "enabled" &&
+                    rufloKey !== "max_agents" &&
+                    rufloKey !== "max_operations_per_hour" &&
+                    rufloKey !== "projects"
+                ) {
+                    unknown(`feature.ruflo.${rufloKey}`);
+                    continue;
+                }
+                ruflo[rufloKey] = rufloValue;
+            }
+            result.ruflo = ruflo;
             continue;
         }
         if (key === "tailcat") {

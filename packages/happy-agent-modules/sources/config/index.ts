@@ -15,6 +15,7 @@ export {
     type HappyAgentConfiguration,
     type HappyAgentConfigurationInput,
     type HappyAgentConfigurationPaths,
+    type RufloSettings,
     type TailcatExposurePaths,
 } from "./ConfigModule.js";
 export type {

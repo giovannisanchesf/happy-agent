@@ -68,6 +68,9 @@ export * from "./userEnvironment/index.js";
 // Tailcat: stable account-free internet exposure, controlled only by active admin bots.
 export * from "./tailcat/index.js";
 
+// Ruflo: optional, isolated Ruflo coordination, off unless this machine and a conversation turn it on.
+export * from "./ruflo/index.js";
+
 // Mobile connector: phones pair by QR code and reach the daemon directly over their own Tailcat.
 export * from "./mobileConnector/index.js";
 export * from "./connections/index.js";

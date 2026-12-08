@@ -36,6 +36,7 @@ it.each([
             mcpConfigPath: join(configHome, "mcp.toml"),
             instructionsPath: join(configHome, "AGENTS.md"),
             securityPath: join(configHome, "SECURITY.md"),
+            rufloHome: join(root, ".happy", "agent", "ruflo"),
             runtimeConfigPath: join(root, ".happy", "agent", "runtime.toml"),
         });
         expect(config.configuration.values.api?.token).toBe(token);

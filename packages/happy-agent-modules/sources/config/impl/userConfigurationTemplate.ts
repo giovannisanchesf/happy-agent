@@ -68,6 +68,15 @@ export const HAPPY_TOML_TEMPLATE = `# Happy configuration for Happy Agent.
 # enabled = false
 # port = 24779
 
+# Ruflo 3.82.0 can record and checkpoint a conversation's runs, isolated in its own home and
+# never calling a model. Off unless turned on here and then for each conversation. Repositories
+# cannot change this section.
+# [feature.ruflo]
+# enabled = false
+# max_agents = 4
+# max_operations_per_hour = 120
+# projects = []
+
 # Phones pair by scanning a QR code and then connect straight to this daemon over their own
 # Tailcat socket, which is open only while a pairing is active or a phone is paired.
 # [feature.mobile_connector]

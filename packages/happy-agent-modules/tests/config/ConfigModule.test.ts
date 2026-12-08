@@ -176,6 +176,7 @@ describe("ConfigModule", () => {
                 "happy.toml",
             ),
             publicHome: join(root, process.platform === "darwin" ? "Happy" : "happy"),
+            rufloHome: join(root, ".happy", "agent", "ruflo"),
             runtimeConfigPath: join(root, ".happy", "agent", "runtime.toml"),
             skillsHome: join(root, ".happy", "skills"),
         });

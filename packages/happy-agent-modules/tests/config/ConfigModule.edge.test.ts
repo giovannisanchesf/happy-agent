@@ -191,6 +191,7 @@ describe("ConfigModule edge coverage", () => {
                 observationHome: join(root, ".happy", "agent", "observation"),
                 pidPath: join(root, ".happy", "agent", "daemon.pid"),
                 publicHome: join(root, process.platform === "darwin" ? "Happy" : "happy"),
+                rufloHome: join(root, ".happy", "agent", "ruflo"),
                 runtimeConfigPath: join(root, ".happy", "agent", "runtime.toml"),
                 securityPath: join(
                     root,

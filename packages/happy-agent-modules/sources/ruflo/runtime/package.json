@@ -1,0 +1,8 @@
+{
+    "name": "happy-ruflo-runtime",
+    "private": true,
+    "description": "The pinned Ruflo runtime Happy Agent installs with npm ci.",
+    "dependencies": {
+        "ruflo": "3.82.0"
+    }
+}
