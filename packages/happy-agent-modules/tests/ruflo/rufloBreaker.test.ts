@@ -11,8 +11,8 @@ import {
 
 const OPTIONS = { threshold: 3, cooldownMs: 1_000, probeLeaseMs: 5_000 };
 
-function fail(state: RufloBreakerState, now: number): RufloBreakerState {
-    return rufloBreakerFailed(state, now, "exit 1", OPTIONS);
+function fail(state: RufloBreakerState, now: number, owner?: string): RufloBreakerState {
+    return rufloBreakerFailed(state, now, "exit 1", OPTIONS, owner);
 }
 
 describe("Ruflo circuit breaker", () => {
@@ -53,12 +53,20 @@ describe("Ruflo circuit breaker", () => {
         const open = fail(fail(fail(RUFLO_BREAKER_INITIAL, 0), 0), 0);
         const decided = rufloBreakerDecide(open, 2_000, "life-a", OPTIONS);
         if (decided.kind !== "allow" || !decided.probe) throw new Error("expected a probe");
-        const reopened = fail(decided.next, 2_500);
+        // Another call's failure says nothing about the probe and changes no phase.
+        const elsewhere = fail(decided.next, 2_400, "life-b:other-run");
+        expect(elsewhere).toMatchObject({ phase: "half_open", probe: decided.next.probe });
+        expect(fail(open, 1_500)).toMatchObject({ phase: "open", openedAt: 0 });
+        const reopened = fail(decided.next, 2_500, "life-a");
         expect(reopened).toMatchObject({ phase: "open", openedAt: 2_500 });
         expect(reopened.probe).toBeUndefined();
         expect(rufloBreakerDecide(reopened, 3_000, "life-a", OPTIONS).kind).toBe("refuse");
 
-        const closed = rufloBreakerSucceeded(decided.next);
+        // Nor does another call's success: only the probe closes the breaker (I2).
+        expect(rufloBreakerSucceeded(decided.next, "life-b:other-run")).toBe(decided.next);
+        expect(rufloBreakerSucceeded(decided.next)).toBe(decided.next);
+        expect(rufloBreakerSucceeded(open)).toBe(open);
+        const closed = rufloBreakerSucceeded(decided.next, "life-a");
         expect(closed).toMatchObject({ phase: "closed", failures: 0 });
         expect(closed.probe).toBeUndefined();
         expect(closed.lastFailure).toBeUndefined();
@@ -66,7 +74,7 @@ describe("Ruflo circuit breaker", () => {
 
     it("never stays stuck on a probe whose holder vanished (D1)", () => {
         const open = fail(fail(fail(RUFLO_BREAKER_INITIAL, 0), 0), 0);
-        const decided = rufloBreakerDecide(open, 1_000, "dead-life", OPTIONS);
+        const decided = rufloBreakerDecide(open, 1_000, "dead-life:run-1", OPTIONS);
         if (decided.kind !== "allow" || !decided.probe) throw new Error("expected a probe");
         const stuck = decided.next;
 
@@ -79,6 +87,8 @@ describe("Ruflo circuit breaker", () => {
         });
         // Its own lease is kept.
         expect(rufloBreakerReleaseForeign(stuck, "dead-life")).toBe(stuck);
+        // A life named as a prefix of another is not that life.
+        expect(rufloBreakerReleaseForeign(stuck, "dead").probe).toBeUndefined();
         // Even without a restart, the lease expires on its own.
         expect(rufloBreakerDecide(stuck, 6_001, "other", OPTIONS)).toMatchObject({
             kind: "allow",

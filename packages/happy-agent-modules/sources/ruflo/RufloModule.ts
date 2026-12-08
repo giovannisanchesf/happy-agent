@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { join } from "node:path";
 
 import { createId } from "@paralleldrive/cuid2";
 import { Type } from "@sinclair/typebox";
@@ -47,7 +48,7 @@ import {
 } from "./impl/rufloInstall.js";
 import { RufloMcpConnection } from "./impl/RufloMcpConnection.js";
 import { rufloConversationPaths, rufloPaths, type RufloPaths } from "./impl/rufloPaths.js";
-import { readRufloProcessTable } from "./impl/rufloProcessTable.js";
+import { readRufloProcessTable, type RufloProcessRow } from "./impl/rufloProcessTable.js";
 import {
     rufloRecordedRoots,
     rufloRuntimeRoots,
@@ -70,6 +71,7 @@ import {
     finishAllRufloOperationsNatively,
     insertRufloOperation,
     listRunningRufloOperations,
+    pruneRufloOperations,
     readRufloOperation,
     updateRufloOperation,
 } from "./persistence/rufloOperationRows.js";
@@ -88,6 +90,10 @@ const STOP_GRACE_MS = 4_000;
 /** A conversation's server that has recorded nothing for this long is stopped. */
 const IDLE_STOP_MS = 10 * 60_000;
 const HOUR_MS = 60 * 60_000;
+/** Finished runs are kept this long: past the hourly limit, they only answer repeats. */
+const LEDGER_RETENTION_MS = 7 * 24 * HOUR_MS;
+/** Ruflo session checkpoints kept per conversation; older ones are removed. */
+const CHECKPOINTS_KEPT = 5;
 /** The most of Ruflo's unfinished tasks one reconciliation reads. */
 const RECONCILE_LIMIT = 200;
 
@@ -166,6 +172,15 @@ export class RufloModule implements AgentModule {
     readonly #starting = new Map<string, RufloStart>();
     readonly #conversations = new Map<string, boolean>();
     readonly #background = new Set<Promise<unknown>>();
+    /** When this life began: runs recorded before it were left by an earlier life. */
+    readonly #bootAt = Date.now();
+    /**
+     * Stop generations. Every full stop advances the machine's, every conversation stop that
+     * conversation's. A start remembers both from before its decision and gives up if either has
+     * moved, so a stop can never be overtaken by a start that was already under way (B2).
+     */
+    #generation = 0;
+    readonly #conversationGenerations = new Map<string, number>();
     #context: Context | undefined;
     #paths: RufloPaths | undefined;
     #closed = false;
@@ -192,7 +207,10 @@ export class RufloModule implements AgentModule {
             argumentsSchema: emptyArguments,
             resultSchema: Type.Null(),
             executor: async (ctx) => {
-                await this.#rollbackNow(ctx);
+                // The immediate rollback normally finished already; then only stray processes are
+                // left to look for, and switches set since then are not touched.
+                if (existsSync(this.paths.home)) await this.#rollbackNow(ctx);
+                else await this.#stopEverything(ctx, "rollback");
                 return null;
             },
         });
@@ -221,9 +239,20 @@ export class RufloModule implements AgentModule {
             });
         },
         agentArchived: (ctx, _scope, agent) => {
-            if (!this.#live.has(agent.id)) return;
+            if (!this.#live.has(agent.id) && !this.#starting.has(agent.id)) return;
             this.#runDetached(ctx, "archive", async (moduleCtx) => {
                 await this.#stopConversation(moduleCtx, agent.id, "The conversation was archived.");
+            });
+        },
+        agentErased: (ctx, _scope, agent) => {
+            // A conversation that is gone for good takes its Ruflo home and switch with it.
+            const home = join(this.paths.conversations, agent.id);
+            if (!this.#conversations.has(agent.id) && !existsSync(home)) return;
+            this.#runDetached(ctx, "erase", async (moduleCtx) => {
+                await this.#stopConversation(moduleCtx, agent.id, "The conversation was deleted.");
+                await writeRufloConversation(moduleCtx, agent.id, false, Date.now());
+                this.#conversations.delete(agent.id);
+                await rm(home, { force: true, recursive: true });
             });
         },
     };
@@ -269,7 +298,7 @@ export class RufloModule implements AgentModule {
      * half-open breaker's probe stays free for the run that actually asks.
      */
     async verdict(ctx: Context, agentId: string): Promise<RufloVerdict> {
-        return await this.#decide(ctx, agentId, false);
+        return await this.#decide(ctx, agentId, undefined);
     }
 
     /**
@@ -280,12 +309,17 @@ export class RufloModule implements AgentModule {
     async setEnabled(ctx: Context, enabled: boolean): Promise<RufloStatus> {
         await this.#config.updateRuntimeRufloEnabled(ctx, enabled);
         if (!enabled) {
-            await this.#durableFunctions.invoke(ctx, {
-                function: RUFLO_CONVERGE_FUNCTION,
-                arguments: {},
-                lockKeys: [RUFLO_LOCK_KEY],
-            });
-            await this.#stopEverything(this.#moduleContext(ctx), "off");
+            try {
+                await this.#durableFunctions.invoke(ctx, {
+                    function: RUFLO_CONVERGE_FUNCTION,
+                    arguments: {},
+                    lockKeys: [RUFLO_LOCK_KEY],
+                });
+            } finally {
+                // The switch is already off; Ruflo stops now even if scheduling the durable
+                // second sweep failed.
+                await this.#stopEverything(this.#moduleContext(ctx), "off");
+            }
         }
         return await this.status(ctx);
     }
@@ -352,10 +386,12 @@ export class RufloModule implements AgentModule {
         agentId: string,
         operationId: string,
     ): Promise<RufloOperation | undefined> {
+        const ticket = this.#ticket(agentId);
+        const probeOwner = `${this.#boot}:${operationId}`;
         return await this.#agentLock.runInLock(ctx, agentId, async (lockCtx) => {
             const existing = await readRufloOperation(lockCtx, operationId);
             if (existing !== undefined) return existing;
-            const verdict = await this.#decide(lockCtx, agentId, true);
+            const verdict = await this.#decide(lockCtx, agentId, probeOwner);
             const now = Date.now();
             if (!verdict.allowed) {
                 if (SILENT_REFUSALS.has(verdict.refusal)) return undefined;
@@ -379,7 +415,7 @@ export class RufloModule implements AgentModule {
             });
             let live: LiveConversation | undefined;
             try {
-                live = await this.#ensureConversation(lockCtx, agentId);
+                live = await this.#ensureConversation(lockCtx, agentId, ticket);
                 const created = await live.connection.call(
                     "task_create",
                     {
@@ -389,7 +425,7 @@ export class RufloModule implements AgentModule {
                     },
                     TOOL_TIMEOUT_MS,
                 );
-                await this.#breakerSucceeded(lockCtx);
+                await this.#breakerSucceeded(lockCtx, verdict.probe ? probeOwner : undefined);
                 this.#touch(live);
                 if (typeof created.taskId === "string") {
                     // Only while Ruflo still holds the run: a stop that handed it to Happy in the
@@ -399,7 +435,7 @@ export class RufloModule implements AgentModule {
                 return (await readRufloOperation(lockCtx, operationId)) ?? operation;
             } catch (error) {
                 if (error instanceof RufloAgentLimitError) {
-                    if (verdict.probe) await this.#breakerReleaseProbe(lockCtx);
+                    if (verdict.probe) await this.#breakerReleaseProbe(lockCtx, probeOwner);
                     const next: RufloOperation = {
                         ...operation,
                         status: "done",
@@ -414,8 +450,17 @@ export class RufloModule implements AgentModule {
                     error instanceof RufloStoppedError ||
                     live?.connection.stopRequested === true ||
                     this.#closed;
-                if (!stopped) await this.#breakerFailed(lockCtx, describe(error));
-                else if (verdict.probe) await this.#breakerReleaseProbe(lockCtx);
+                // A server that died under the call is counted once, by its exit (I3).
+                const died = live !== undefined && !live.connection.alive && !stopped;
+                if (!stopped && !died) {
+                    await this.#breakerFailed(
+                        lockCtx,
+                        describe(error),
+                        verdict.probe ? probeOwner : undefined,
+                    );
+                } else if (verdict.probe) {
+                    await this.#breakerReleaseProbe(lockCtx, probeOwner);
+                }
                 lockCtx.log.warn(`ruflo:begin-failed operation=${operationId} ${describe(error)}`);
                 const next: RufloOperation = {
                     ...operation,
@@ -475,7 +520,8 @@ export class RufloModule implements AgentModule {
                 this.#touch(live);
                 return next;
             } catch (error) {
-                if (!live.connection.stopRequested) {
+                // A stop is never a failure, and a death is counted once, by the exit.
+                if (!live.connection.stopRequested && live.connection.alive) {
                     await this.#breakerFailed(lockCtx, describe(error));
                 }
                 const next: RufloOperation = {
@@ -507,7 +553,12 @@ export class RufloModule implements AgentModule {
     }
 
     /** The decision, in the order that makes the machine switch outrank everything else. */
-    async #decide(ctx: Context, agentId: string, acquire: boolean): Promise<RufloVerdict> {
+    /** `probeOwner` acquires: a half-open probe is granted to it. Without one, nothing is taken. */
+    async #decide(
+        ctx: Context,
+        agentId: string,
+        probeOwner: string | undefined,
+    ): Promise<RufloVerdict> {
         const refuse = (refusal: RufloRefusal): RufloVerdict => ({ allowed: false, refusal });
         if (this.#closed) return refuse("closing");
         if (!this.runtimeInstalled()) return refuse("noRuntime");
@@ -522,7 +573,7 @@ export class RufloModule implements AgentModule {
         }
         const used = await countRufloOperationsSince(ctx, Date.now() - HOUR_MS);
         if (used >= settings.maxOperationsPerHour) return refuse("usageLimit");
-        if (!acquire) {
+        if (probeOwner === undefined) {
             const decision = rufloBreakerDecide(
                 await readRufloBreaker(ctx),
                 Date.now(),
@@ -534,7 +585,7 @@ export class RufloModule implements AgentModule {
                 : { allowed: true, probe: decision.probe };
         }
         return await this.#updateBreaker(ctx, (state) => {
-            const decision = rufloBreakerDecide(state, Date.now(), this.#boot, BREAKER);
+            const decision = rufloBreakerDecide(state, Date.now(), probeOwner, BREAKER);
             if (decision.kind === "refuse") return { result: refuse(decision.refusal) };
             if (!decision.probe) return { result: { allowed: true, probe: false } };
             return { next: decision.next, result: { allowed: true, probe: true } };
@@ -570,10 +621,16 @@ export class RufloModule implements AgentModule {
      * overrun it. Only spawning and recording hold the module lock; the handshake does not, so a
      * stop never waits for a slow start: it stops the starting server instead.
      */
-    async #ensureConversation(ctx: Context, agentId: string): Promise<LiveConversation> {
+    async #ensureConversation(
+        ctx: Context,
+        agentId: string,
+        ticket: string,
+    ): Promise<LiveConversation> {
         const existing = this.#live.get(agentId);
         if (existing !== undefined && existing.connection.alive) return existing;
-        if (this.#closed) throw new RufloStoppedError("Ruflo has already stopped.");
+        if (!this.#stillWanted(agentId, ticket)) {
+            throw new RufloStoppedError("Ruflo was stopped before it started.");
+        }
         if (this.#serverCount() >= this.#config.rufloSettings.maxAgents) {
             throw new RufloAgentLimitError("Ruflo is already running as many servers as allowed.");
         }
@@ -581,7 +638,7 @@ export class RufloModule implements AgentModule {
         this.#starting.set(agentId, start);
         try {
             const connection = await this.#lock.runInLock(ctx, async (lockCtx) => {
-                if (this.#closed || start.cancelled) {
+                if (start.cancelled || !this.#stillWanted(agentId, ticket)) {
                     throw new RufloStoppedError("Ruflo was stopped before it started.");
                 }
                 const conversation = rufloConversationPaths(this.paths, agentId);
@@ -589,13 +646,19 @@ export class RufloModule implements AgentModule {
                 start.connection = spawned;
                 if (start.cancelled) spawned.requestStop();
                 try {
+                    const row = await this.#processRowOf(spawned.pid);
                     await insertRufloProcess(lockCtx, {
                         pid: spawned.pid,
-                        pgid: spawned.pid,
-                        startedAt: await this.#startTimeOf(spawned.pid),
+                        pgid: row.pgid,
+                        startedAt: row.startedAt,
                         agentId,
                         boot: this.#boot,
                     });
+                    if (row.pgid !== spawned.pid) {
+                        // Every stop relies on the server leading its own group; one that does
+                        // not is never used (I5).
+                        throw new Error("Ruflo did not start in a process group of its own.");
+                    }
                 } catch (error) {
                     const requested = spawned.stopRequested;
                     spawned.requestStop();
@@ -610,7 +673,8 @@ export class RufloModule implements AgentModule {
             try {
                 await connection.initialize(STARTUP_TIMEOUT_MS);
             } catch (error) {
-                const requested = connection.stopRequested;
+                // A handshake cut short by a stop, however the stop reached it, is never a failure.
+                const requested = connection.stopRequested || !this.#stillWanted(agentId, ticket);
                 connection.requestStop();
                 await this.#terminate(ctx, [{ pid: connection.pid, pgid: connection.pid }]);
                 if (requested) throw new RufloStoppedError("Ruflo was stopped while starting.");
@@ -619,7 +683,8 @@ export class RufloModule implements AgentModule {
                     { cause: error },
                 );
             }
-            if (connection.stopRequested || this.#closed) {
+            if (connection.stopRequested || !this.#stillWanted(agentId, ticket)) {
+                connection.requestStop();
                 await this.#terminate(ctx, [{ pid: connection.pid, pgid: connection.pid }]);
                 throw new RufloStoppedError("Ruflo was stopped while starting.");
             }
@@ -719,7 +784,14 @@ export class RufloModule implements AgentModule {
             if (ctx === undefined) return;
             this.#runDetached(ctx, "idle", async (moduleCtx) => {
                 // A long run keeps its server: only a conversation with nothing in Ruflo is idle.
-                if ((await listRunningRufloOperations(moduleCtx, live.agentId)).length > 0) {
+                // A switch that is off never keeps one, whatever it holds.
+                const wanted =
+                    this.#config.rufloSettings.enabled &&
+                    this.#conversations.get(live.agentId) !== false;
+                if (
+                    wanted &&
+                    (await listRunningRufloOperations(moduleCtx, live.agentId)).length > 0
+                ) {
                     if (this.#live.get(live.agentId) === live) this.#touch(live);
                     return;
                 }
@@ -739,6 +811,11 @@ export class RufloModule implements AgentModule {
         agentId: string,
         reason: string,
     ): Promise<RufloStopReport> {
+        // Any start of this conversation already under way gives up when it next looks (B2).
+        this.#conversationGenerations.set(
+            agentId,
+            (this.#conversationGenerations.get(agentId) ?? 0) + 1,
+        );
         // A start in progress is stopped too, before the lock: it may be waiting on its handshake.
         const start = this.#starting.get(agentId);
         this.#starting.delete(agentId);
@@ -752,9 +829,14 @@ export class RufloModule implements AgentModule {
                 await this.#checkpoint(lockCtx, live, reason);
             }
             await this.#handOff(lockCtx, agentId);
-            const roots: RufloProcessRoot[] = (await listRufloProcesses(lockCtx))
-                .filter((record) => record.agentId === agentId)
-                .map((record) => ({ pid: record.pid, pgid: record.pgid }));
+            const records = (await listRufloProcesses(lockCtx)).filter(
+                (record) => record.agentId === agentId,
+            );
+            // A record names a process only while its PID and start time still match (I1).
+            const roots: RufloProcessRoot[] =
+                records.length === 0
+                    ? []
+                    : rufloRecordedRoots(await readRufloProcessTable(), records);
             for (const connection of [live?.connection, starting]) {
                 if (connection !== undefined) {
                     roots.push({ pid: connection.pid, pgid: connection.pid });
@@ -793,14 +875,19 @@ export class RufloModule implements AgentModule {
                 },
                 Math.max(1, deadline - Date.now()),
             );
+            await pruneCheckpoints(this.paths, live.agentId);
         } catch (error) {
             ctx.log.warn(`ruflo:checkpoint-incomplete agent=${live.agentId} ${describe(error)}`);
         }
     }
 
-    /** Every run Ruflo still held for a conversation, or for all of them, now belongs to Happy. */
-    async #handOff(ctx: Context, agentId?: string): Promise<void> {
+    /**
+     * Every run Ruflo still held for a conversation, or for all of them, now belongs to Happy;
+     * with `before`, only runs recorded before that time.
+     */
+    async #handOff(ctx: Context, agentId?: string, before?: number): Promise<void> {
         for (const operation of await listRunningRufloOperations(ctx, agentId)) {
+            if (before !== undefined && operation.createdAt >= before) continue;
             await updateRufloOperation(ctx, {
                 ...operation,
                 status: "done",
@@ -818,6 +905,8 @@ export class RufloModule implements AgentModule {
         ctx: Context,
         reason: "off" | "close" | "reinstall" | "rollback",
     ): Promise<RufloStopReport> {
+        // Every start already under way gives up when it next looks (B2).
+        this.#generation++;
         for (const start of this.#starting.values()) cancelStart(start);
         this.#starting.clear();
         return await this.#lock.runInLock(ctx, async (lockCtx) => {
@@ -898,8 +987,10 @@ export class RufloModule implements AgentModule {
             const next = rufloBreakerReleaseForeign(state, this.#boot);
             return next === state ? { result: undefined } : { next, result: undefined };
         });
-        await this.#handOff(ctx);
         await this.#lock.runInLock(ctx, async (lockCtx) => {
+            // Only what an earlier life left: a run this life has begun is its own.
+            await this.#handOff(lockCtx, undefined, this.#bootAt);
+            await pruneRufloOperations(lockCtx, Date.now() - LEDGER_RETENTION_MS);
             const spare = new Set<number>();
             for (const live of this.#live.values()) spare.add(live.connection.pid);
             for (const start of this.#starting.values()) {
@@ -941,31 +1032,46 @@ export class RufloModule implements AgentModule {
         });
     }
 
-    async #startTimeOf(pid: number): Promise<string> {
+    async #processRowOf(pid: number): Promise<RufloProcessRow> {
         const row = (await readRufloProcessTable()).find((item) => item.pid === pid);
-        if (row === undefined) throw new Error("Ruflo exited as soon as it started.");
-        return row.startedAt;
+        if (row === undefined || row.zombie) throw new Error("Ruflo exited as soon as it started.");
+        return row;
     }
 
-    async #breakerSucceeded(ctx: Context): Promise<void> {
+    /** The stop generations a start began under; it must give up when they move. */
+    #ticket(agentId: string): string {
+        return `${String(this.#generation)}:${String(this.#conversationGenerations.get(agentId) ?? 0)}`;
+    }
+
+    /** Whether a start that began under `ticket` may still bring its server up. */
+    #stillWanted(agentId: string, ticket: string): boolean {
+        return (
+            !this.#closed &&
+            this.#config.rufloSettings.enabled &&
+            this.#conversations.get(agentId) !== false &&
+            this.#ticket(agentId) === ticket
+        );
+    }
+
+    async #breakerSucceeded(ctx: Context, probeOwner?: string): Promise<void> {
         await this.#updateBreaker(ctx, (state) => {
-            if (state.phase === "closed" && state.failures === 0) return { result: undefined };
-            return { next: rufloBreakerSucceeded(state), result: undefined };
+            const next = rufloBreakerSucceeded(state, probeOwner);
+            return next === state ? { result: undefined } : { next, result: undefined };
         });
     }
 
-    /** Give back this life's probe unused: a stop or a limit, not Ruflo, ended the attempt. */
-    async #breakerReleaseProbe(ctx: Context): Promise<void> {
+    /** Give a probe back unused: a stop or a limit, not Ruflo, ended the attempt. */
+    async #breakerReleaseProbe(ctx: Context, probeOwner: string): Promise<void> {
         await this.#updateBreaker(ctx, (state) => {
-            if (state.probe?.owner !== this.#boot) return { result: undefined };
+            if (state.probe?.owner !== probeOwner) return { result: undefined };
             const { probe: _probe, ...rest } = state;
             return { next: rest, result: undefined };
         });
     }
 
-    async #breakerFailed(ctx: Context, reason: string): Promise<void> {
+    async #breakerFailed(ctx: Context, reason: string, probeOwner?: string): Promise<void> {
         await this.#updateBreaker(ctx, (state) => ({
-            next: rufloBreakerFailed(state, Date.now(), reason, BREAKER),
+            next: rufloBreakerFailed(state, Date.now(), reason, BREAKER, probeOwner),
             result: undefined,
         }));
     }
@@ -1033,6 +1139,26 @@ function mergeReports(reports: readonly RufloStopReport[]): RufloStopReport {
         killed: [...new Set(reports.flatMap((report) => report.killed))],
         survivors: [...new Set(reports.flatMap((report) => report.survivors))],
     };
+}
+
+/**
+ * Keep a conversation's newest checkpoints in Ruflo's session store and remove the rest. Ruflo
+ * names each `session-<ms>-<id>.json`; the store belongs to this conversation alone, so every
+ * session in it is one of Happy's checkpoints.
+ */
+async function pruneCheckpoints(paths: RufloPaths, agentId: string): Promise<void> {
+    const sessions = join(
+        rufloConversationPaths(paths, agentId).project,
+        ".claude-flow",
+        "sessions",
+    );
+    const time = (name: string) => Number(/^session-(\d+)-/.exec(name)?.[1] ?? 0);
+    const ours = (await listDirectory(sessions))
+        .filter((name) => /^session-\d+-[\w-]+\.json$/.test(name))
+        .sort((a, b) => time(a) - time(b));
+    for (const name of ours.slice(0, Math.max(0, ours.length - CHECKPOINTS_KEPT))) {
+        await rm(join(sessions, name), { force: true });
+    }
 }
 
 async function listDirectory(directory: string): Promise<string[]> {

@@ -47,6 +47,19 @@ The QA prototype (`gate.mjs`) proved the design but had seven defects; each has 
 - Asking the breaker a question consumed the half-open probe (D6). `verdict` only reads.
 - A server dying, or a tool erroring or timing out, never reached the breaker (D7). All three do.
 
+## What the independent review of the first version found
+
+- A process was taken as Ruflo's when its command line merely contained a path in Ruflo's home,
+  with its whole group: a `tail -f` on the task store, and the session that ran it, would have
+  been killed. Ownership by path now requires the shape of a running runtime, `node` plus a
+  script under `runtime/node_modules/`, and a group only when its leader is Ruflo's.
+- A start that had already passed the machine switch could bring a server up after the switch
+  went off, and nothing would stop it. Starts now carry stop generations and recheck the switches
+  before spawning and before use.
+- A call that was not the probe could close an open breaker, and a crash under a call counted
+  twice. Only the probe changes the phase now, and a death is counted by the exit alone.
+- A stale record was signalled without checking its start time; records are checked everywhere.
+
 ## Off must cost nothing
 
 With the machine switch off, `beforeAgentLoop` and `afterAgentSettled` return after reading one

@@ -53,5 +53,11 @@ export async function readRufloProcessTable(): Promise<RufloProcessRow[]> {
             (error, stdout) => (error === null ? resolve(stdout) : reject(error)),
         );
     });
-    return parseRufloProcessTable(listing);
+    const rows = parseRufloProcessTable(listing);
+    // A listing that does not even show the daemon was misread; trusting it would mean
+    // concluding that nothing is running.
+    if (!rows.some((row) => row.pid === process.pid)) {
+        throw new Error("The process listing could not be read.");
+    }
+    return rows;
 }

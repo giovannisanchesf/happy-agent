@@ -83,19 +83,32 @@ describe("Ruflo process ownership", () => {
     });
 
     it("finds every process running this installation's runtime, and only it", () => {
+        const H = "/home/a/.happy/agent/ruflo";
         const table = [
+            row(10, 1, 10, `node ${H}/runtime/node_modules/ruflo/bin/ruflo.js daemon start`),
+            // Ruflo's own daemon runs on the resolved node executable, not on bin/node.
             row(
-                10,
+                13,
                 1,
-                10,
-                "node /home/a/.happy/agent/ruflo/runtime/node_modules/ruflo/bin/ruflo.js daemon start",
+                13,
+                `/opt/homebrew/Cellar/node/26/bin/node ${H}/runtime/node_modules/ruflo/bin/ruflo.js daemon start`,
             ),
+            // A runtime process inside someone else's group: itself, never that group.
+            row(14, 50, 50, `${H}/bin/node ${H}/runtime/node_modules/ruflo/bin/ruflo.js mcp start`),
             row(11, 1, 11, "node /home/a/.happy/agent/ruflo-other/x.js"),
-            row(12, 1, 12, "node /home/b/.happy/agent/ruflo/runtime/x.js"),
+            row(12, 1, 12, "node /home/b/.happy/agent/ruflo/runtime/node_modules/x.js"),
+            // The person's own processes that merely name a path in Ruflo's home (B1).
+            row(20, 19, 19, `tail -f ${H}/conversations/a1/project/.claude-flow/tasks/store.json`),
+            row(21, 19, 19, `grep -r node ${H}/runtime/node_modules/ruflo`),
+            row(22, 19, 19, `vim ${H}/runtime/node_modules/ruflo/bin/ruflo.js`),
+            row(23, 19, 19, `node-inspector ${H}/runtime/node_modules/ruflo/bin/ruflo.js`),
         ];
-        expect(rufloRuntimeRoots(table, "/home/a/.happy/agent/ruflo")).toEqual([
+        expect(rufloRuntimeRoots(table, H)).toEqual([
             { pid: 10, pgid: 10 },
+            { pid: 13, pgid: 13 },
+            { pid: 14, pgid: 0 },
         ]);
+        expect(rufloRuntimeRoots(table, `${H}/`)).toEqual(rufloRuntimeRoots(table, H));
     });
 
     it("takes whole groups and every descendant, never the daemon, its ancestors, or its group", () => {

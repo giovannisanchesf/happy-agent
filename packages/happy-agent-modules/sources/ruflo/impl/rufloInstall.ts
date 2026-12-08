@@ -1,5 +1,15 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import {
+    mkdir,
+    mkdtemp,
+    readdir,
+    readFile,
+    rename,
+    rm,
+    symlink,
+    unlink,
+    writeFile,
+} from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 
 import { execFileHidden } from "../../utils/hiddenChildProcess.js";
@@ -79,6 +89,12 @@ export async function installRufloRuntime(
     await mkdir(paths.home, { recursive: true, mode: 0o700 });
     await mkdir(paths.npmCache, { recursive: true, mode: 0o700 });
     await mkdir(paths.installHome, { recursive: true, mode: 0o700 });
+    // What an install that died halfway left behind.
+    for (const name of await readdir(paths.home)) {
+        if (name.startsWith("runtime-staging-")) {
+            await rm(join(paths.home, name), { force: true, recursive: true });
+        }
+    }
     const staging = await mkdtemp(join(paths.home, "runtime-staging-"));
     try {
         await writeFile(join(staging, "package.json"), manifest.packageJson, { mode: 0o600 });

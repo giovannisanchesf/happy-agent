@@ -53,7 +53,7 @@ the process groups the supervisor started (`happy_agent_ruflo_process`), each co
   outranks it: with the machine switch off nothing starts, whatever a conversation says.
 - Ruflo never changes a conversation's model, effort, speed, permission mode, account, or cost
   route. The module contributes no tools and no prompt; its only hooks are `afterStart`,
-  `beforeAgentLoop`, `afterAgentSettled`, and `agentArchived`.
+  `beforeAgentLoop`, `afterAgentSettled`, `agentArchived`, and `agentErased`.
 
 ## Processes
 
@@ -74,10 +74,21 @@ the process groups the supervisor started (`happy_agent_ruflo_process`), each co
   never the daemon, its ancestors, or its group. SIGTERM goes to the groups and loose
   descendants; SIGKILL follows after the grace period to the same groups and whatever is left;
   survivors are reported. Ruflo's own `daemon stop --all` is never used.
+- A record is trusted only while its PID still has the recorded start time, or its group still
+  has members. A process with no record is Ruflo's only when it is running this installation's
+  runtime: a `node` executable whose script lies under `<rufloHome>/runtime/node_modules/`, such
+  as a daemon Ruflo started on its own. A process that merely names a path in Ruflo's home (a
+  `tail`, an editor, a search) is never taken, and a group is taken whole only when its leader
+  is Ruflo's. A stop freezes the owned tree with SIGSTOP until a listing shows nothing new, so a
+  fork during the stop cannot escape it, and freezes it again before SIGKILL. A server that does
+  not lead its own group is refused at start.
 - At startup, when `rufloHome` exists, the module releases a breaker probe a previous daemon life
-  held, hands that life's unfinished runs to Happy, and stops every recorded group from another
-  life and every process running this installation's runtime (found by its path), such as a
-  daemon Ruflo started on its own.
+  held, hands that life's unfinished runs to Happy, forgets finished runs older than 7 days, and
+  stops every recorded group from another life and every unrecorded runtime process.
+- Every full stop advances a stop generation, and every conversation stop that conversation's. A
+  start remembers both before it decides and gives up, before spawning and again before using the
+  server, when either moved or a switch is off; so no stop is ever overtaken by a start already
+  under way. A server whose switch is off is stopped when idle even if it still holds a run.
 
 ## Runs
 
@@ -92,11 +103,14 @@ by reconciliation the next time the conversation's server starts.
 ## Circuit breaker
 
 Three consecutive failures open it for 30 s; then exactly one probe is let through (a lease that
-names the daemon life and expires after 60 s); its success closes the breaker, its failure reopens
-it. Failures are a server that does not start, exits on its own, or answers a tool call with an
-error or not in time. A stop the supervisor asked for is never a failure. `verdict` only reads;
-`beginOperation` acquires. Every change is a compare-and-swap, so two writers cannot both take the
-probe.
+names the daemon life and the run, and expires after 60 s). Only the probe's own outcome changes
+the phase: its success closes the breaker, its failure reopens it. Results of other calls, such as
+finishing an older run on a server that was already up, are counted only while the breaker is
+closed. Failures are a server that does not start, exits on its own, or answers a tool call with
+an error or not in time; a server that dies under a call is counted once, by its exit. A stop the
+supervisor asked for is never a failure, and a probe a stop interrupted is given back. `verdict`
+only reads; `beginOperation` acquires. Every change is a compare-and-swap, so two writers cannot
+both take the probe.
 
 ## Install and rollback
 
@@ -108,9 +122,20 @@ probe.
   conversation's `policy-trust`, then the whole of `rufloHome`, and clears the switch, breaker,
   and process rows. It is also scheduled as a durable function, so it finishes after a crash.
 
+## Retention
+
+Finished runs older than 7 days leave the ledger at startup; running ones stay until handed off.
+Each stop writes one checkpoint, and only a conversation's 5 newest are kept. Deleting a
+conversation removes its Ruflo home and switch.
+
 ## Not covered
 
 - Windows: the runtime reports missing there; process groups are POSIX.
 - Ruflo's own network use is limited by its environment (update checks, telemetry, and model
   downloads off) and by the tools it may be asked to run, not by a sandbox.
+- The module is not registered in the daemon's runtime assembly, which `AGENTS.md` locks; until
+  a person decides that, the daemon never loads it and behaves exactly as it does without Ruflo.
 - There is no Happy Agent API route for these switches yet; adding one is an `API.md` change.
+- Ruflo runs as the same user: it can read any file of the person's by absolute path. Its tools
+  are limited to task and session bookkeeping, but there is no filesystem sandbox around it.
+- No gym scenario covers it, and the real-process tests run on Node, not on the Bun build.

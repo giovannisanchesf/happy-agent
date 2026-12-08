@@ -135,3 +135,12 @@ export async function attachRufloTask(
     );
     return updated.length === 1;
 }
+
+/** Forget finished runs last touched before `before`; running ones are always kept. */
+export async function pruneRufloOperations(ctx: Context, before: number): Promise<void> {
+    await agentDatabaseRun(
+        ctx.db,
+        sql`DELETE FROM ${sql.raw(RUFLO_OPERATION_TABLE)}
+            WHERE status = 'done' AND updated_at < ${before}`,
+    );
+}

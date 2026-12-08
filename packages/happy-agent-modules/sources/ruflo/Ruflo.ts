@@ -68,7 +68,7 @@ export const rufloBreakerStateSchema = Type.Object(
         probe: Type.Optional(
             Type.Object(
                 {
-                    owner: Type.String({ minLength: 1, maxLength: 64 }),
+                    owner: Type.String({ minLength: 1, maxLength: 320 }),
                     leaseUntil: Type.Integer({ minimum: 0 }),
                 },
                 { additionalProperties: false },

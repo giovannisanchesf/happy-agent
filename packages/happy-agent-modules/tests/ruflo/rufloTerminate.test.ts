@@ -122,7 +122,24 @@ setInterval(() => {
             await new Promise((resolve) => setTimeout(resolve, 300));
             expect((await mine()).map((row) => row.pid)).toEqual([]);
         } finally {
-            for (const row of await mine()) process.kill(row.pid, "SIGKILL");
+            // The forker first, so it cannot replace what is killed after it, then every child,
+            // until none is left even if the test failed or timed out halfway.
+            try {
+                process.kill(-leader.pid!, "SIGKILL");
+            } catch {
+                // Already gone.
+            }
+            for (let i = 0; i < 20; i++) {
+                const left = await mine();
+                if (left.length === 0) break;
+                for (const row of left) {
+                    try {
+                        process.kill(row.pid, "SIGKILL");
+                    } catch {
+                        // Already gone.
+                    }
+                }
+            }
         }
     }, 60_000);
 

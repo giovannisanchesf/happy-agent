@@ -8,7 +8,7 @@ import { RUFLO_ALLOWED_TOOLS, type RufloAllowedTool } from "../Ruflo.js";
 import { rufloEnvironment, rufloForbiddenCommands } from "./rufloEnvironment.js";
 import type { RufloConversationPaths, RufloPaths } from "./rufloPaths.js";
 
-/** Longest JSON-RPC line kept; anything longer is dropped rather than buffered. */
+/** Longest JSON-RPC line acted on; a longer one is read, then dropped unparsed. */
 const MAX_LINE_BYTES = 4 * 1024 * 1024;
 /** How much of Ruflo's standard error is kept for a failure message. */
 const STDERR_TAIL_BYTES = 4 * 1024;
@@ -209,7 +209,7 @@ export class RufloMcpConnection {
     }
 
     #request(method: string, params: unknown, timeoutMs: number): Promise<JsonRpcMessage> {
-        if (this.#exit !== undefined) {
+        if (this.#exit !== undefined || !this.#child.stdin.writable) {
             return Promise.reject(new RufloToolError("Ruflo has stopped."));
         }
         const id = ++this.#nextId;

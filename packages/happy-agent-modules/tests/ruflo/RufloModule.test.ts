@@ -76,6 +76,7 @@ describe("Ruflo while off", () => {
             "afterAgentSettled",
             "afterStart",
             "agentArchived",
+            "agentErased",
             "beforeAgentLoop",
         ]);
     });
@@ -196,6 +197,71 @@ describe("Ruflo's switches", () => {
         const values = parseHappyAgentConfigToml(runtimeToml).values;
         expect(values.feature?.ruflo).toEqual({ enabled: false });
         await f.durable.run(f.ctx, "ruflo-converge");
+    });
+
+    it("stops Ruflo even when the durable second sweep cannot be scheduled (I6)", async () => {
+        const f = await fixture({ runtime: "fake", toml: ON });
+        const original = f.durable.invoke.bind(f.durable);
+        f.durable.invoke = async () => {
+            throw new Error("the durable store is unavailable");
+        };
+        const before = processTable.reads;
+        await expect(f.ruflo.setEnabled(f.ctx, false)).rejects.toThrow("unavailable");
+        // The stop still ran: it listed processes to reap what this installation owns.
+        expect(processTable.reads).toBeGreaterThan(before);
+        f.durable.invoke = original;
+    });
+
+    it("forgets old finished runs at startup and keeps running ones (I7)", async () => {
+        const f = await fixture({ runtime: "fake", toml: ON });
+        const old = Date.now() - 8 * 24 * 60 * 60_000;
+        for (const [id, status] of [
+            ["old-done", "done"],
+            ["old-running", "running"],
+        ] as const) {
+            await insertRufloOperation(f.ctx, {
+                operationId: id,
+                agentId: AGENT,
+                status,
+                via: status === "done" ? "native" : "ruflo",
+                createdAt: old,
+                updatedAt: old,
+            });
+        }
+        await insertRufloOperation(f.ctx, {
+            operationId: "recent-done",
+            agentId: AGENT,
+            status: "done",
+            via: "ruflo",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+        });
+        const next = f.restart();
+        await next.hooks.afterStart?.(f.ctx, {} as never);
+        await next.ruflo.idle();
+        expect(await readRufloOperation(f.ctx, "old-done")).toBeUndefined();
+        // The earlier life's unfinished run is handed to Happy, and so it is kept, now done.
+        expect(await readRufloOperation(f.ctx, "old-running")).toMatchObject({
+            status: "done",
+            via: "native",
+        });
+        expect(await readRufloOperation(f.ctx, "recent-done")).toBeDefined();
+    });
+
+    it("removes a deleted conversation's Ruflo home and switch", async () => {
+        const f = await fixture({ runtime: "fake", toml: ON });
+        await f.ruflo.setConversationEnabled(f.ctx, AGENT, true);
+        const home = join(f.rufloHome, "conversations", AGENT);
+        await mkdir(join(home, "project", ".claude-flow"), { recursive: true });
+        await f.hooks.agentErased?.(f.ctx, {} as never, { id: AGENT, metadata: undefined });
+        await f.ruflo.idle();
+        expect(existsSync(home)).toBe(false);
+        expect(await f.ruflo.conversationEnabled(f.ctx, AGENT)).toBe(false);
+        // A conversation Ruflo never knew costs nothing when it is deleted.
+        const before = f.queries.count;
+        await f.hooks.agentErased?.(f.ctx, {} as never, { id: OTHER, metadata: undefined });
+        await f.ruflo.idle();
+        expect(f.queries.count).toBe(before);
     });
 
     it("refuses a conversation ID that could escape Ruflo's home", async () => {

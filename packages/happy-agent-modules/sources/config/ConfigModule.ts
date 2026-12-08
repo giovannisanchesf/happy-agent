@@ -6345,14 +6345,14 @@ function calculateProvenance(...sources: readonly PartialValues[]): Record<strin
                 }
                 if (feature?.ruflo !== undefined) {
                     result["feature.ruflo"] = name;
-                    for (const key of [
-                        "enabled",
-                        "max_agents",
-                        "max_operations_per_hour",
-                        "projects",
+                    for (const [key, path] of [
+                        ["enabled", "enabled"],
+                        ["max_agents", "maxAgents"],
+                        ["max_operations_per_hour", "maxOperationsPerHour"],
+                        ["projects", "projects"],
                     ] as const) {
                         if (feature.ruflo[key] !== undefined) {
-                            result[`feature.ruflo.${key}`] = name;
+                            result[`feature.ruflo.${path}`] = name;
                         }
                     }
                 }

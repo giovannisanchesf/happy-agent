@@ -32,8 +32,16 @@ afterEach(async () => {
     vi.useRealTimers();
     for (const fixture of fixtures.splice(0)) {
         await fixture.close();
-        // Whatever a test did, nothing of its Ruflo may outlive it.
-        expect(await rufloProcessesUnder(fixture.rufloHome)).toEqual([]);
+        // Whatever a test did, nothing of its Ruflo may outlive it; a failing test still cleans up.
+        const left = await rufloProcessesUnder(fixture.rufloHome);
+        for (const pid of left) {
+            try {
+                process.kill(pid, "SIGKILL");
+            } catch {
+                // Already gone.
+            }
+        }
+        expect(left).toEqual([]);
     }
 });
 
@@ -507,6 +515,40 @@ real("Ruflo's limits and boundaries", () => {
         await f.ruflo.setConversationEnabled(f.ctx, AGENT, false);
         expect(await rufloProcessesUnder(f.rufloHome)).toEqual([]);
         expect(await begin(f, OTHER, "c")).toMatchObject({ via: "ruflo" });
+    });
+
+    it("holds the server limit when conversations start at the same moment", async () => {
+        const f = await fixture(
+            '[feature.ruflo]\nenabled = true\nmax_agents = 1\nprojects = ["p1"]\n',
+        );
+        await f.ruflo.setConversationEnabled(f.ctx, AGENT, true);
+        await f.ruflo.setConversationEnabled(f.ctx, OTHER, true);
+        const [a, b] = await Promise.all([
+            begin(f, AGENT, "together"),
+            begin(f, OTHER, "together"),
+        ]);
+        expect([a?.via, b?.via].sort()).toEqual(["native", "ruflo"]);
+        expect([a?.refusal, b?.refusal]).toContain("agentLimit");
+        expect(await listRufloProcesses(f.ctx)).toHaveLength(1);
+        expect(await readRufloBreaker(f.ctx)).toMatchObject({ phase: "closed", failures: 0 });
+    });
+
+    it("keeps only the newest checkpoints of a conversation (I7)", async () => {
+        const f = await fixture();
+        for (let i = 0; i < 7; i++) {
+            await f.ruflo.setConversationEnabled(f.ctx, AGENT, true);
+            await begin(f, AGENT, `cycle-${String(i)}`);
+            await f.ruflo.setConversationEnabled(f.ctx, AGENT, false);
+        }
+        const sessions = (await readdir(join(storeOf(f, AGENT), "sessions"))).filter((name) =>
+            name.startsWith("session-"),
+        );
+        expect(sessions).toHaveLength(5);
+        // The newest survive: the last checkpoint holds the last run's task.
+        const newest = sessions.sort().at(-1)!;
+        expect(await readFile(join(storeOf(f, AGENT), "sessions", newest), "utf8")).toContain(
+            "happy-",
+        );
     });
 
     it("refuses every tool that could reach a model, a shell, or the network", async () => {

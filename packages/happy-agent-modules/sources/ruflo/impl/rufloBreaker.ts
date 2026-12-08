@@ -52,38 +52,59 @@ export function rufloBreakerDecide(
     };
 }
 
-/** A success closes the breaker and forgets earlier failures. */
-export function rufloBreakerSucceeded(state: RufloBreakerState): RufloBreakerState {
+/**
+ * A success. While closed it forgets earlier failures. Otherwise only the probe's own success
+ * closes the breaker: a call that happened to succeed elsewhere, such as finishing an older run
+ * on a server that was already up, must not cut the cooldown short. Returns `state` itself when
+ * nothing changes.
+ */
+export function rufloBreakerSucceeded(state: RufloBreakerState, owner?: string): RufloBreakerState {
     const { probe: _probe, lastFailure: _lastFailure, ...rest } = state;
-    return { ...rest, phase: "closed", failures: 0 };
+    if (state.phase === "closed") {
+        return state.failures === 0 && state.lastFailure === undefined
+            ? state
+            : { ...rest, failures: 0 };
+    }
+    if (owner !== undefined && state.phase === "half_open" && state.probe?.owner === owner) {
+        return { ...rest, phase: "closed", failures: 0 };
+    }
+    return state;
 }
 
 /**
- * A failure while half-open reopens the breaker for another cooldown. A closed breaker counts it
- * and opens at the threshold. An open breaker only remembers it.
+ * A failure. While closed it is counted, and the breaker opens at the threshold. The probe's own
+ * failure reopens a half-open breaker for another cooldown. Any other failure while open or
+ * half-open is only remembered: it says nothing about the probe.
  */
 export function rufloBreakerFailed(
     state: RufloBreakerState,
     now: number,
     reason: string,
     options: RufloBreakerOptions,
+    owner?: string,
 ): RufloBreakerState {
-    const { probe: _probe, ...rest } = state;
     const lastFailure = reason.slice(0, 1_024);
-    if (state.phase === "half_open") return { ...rest, phase: "open", openedAt: now, lastFailure };
-    const failures = state.failures + 1;
-    if (state.phase === "closed" && failures >= options.threshold) {
-        return { ...rest, phase: "open", openedAt: now, failures, lastFailure };
+    if (owner !== undefined && state.phase === "half_open" && state.probe?.owner === owner) {
+        const { probe: _probe, ...rest } = state;
+        return { ...rest, phase: "open", openedAt: now, lastFailure };
     }
-    return { ...rest, failures, lastFailure };
+    if (state.phase !== "closed") return { ...state, lastFailure };
+    const failures = state.failures + 1;
+    if (failures >= options.threshold) {
+        return { ...state, phase: "open", openedAt: now, failures, lastFailure };
+    }
+    return { ...state, failures, lastFailure };
 }
 
-/** A lease held by another daemon life is released at once: that life can never finish it. */
+/**
+ * A lease held by another daemon life is released at once: that life can never finish it. A
+ * probe's owner is `<daemon life>:<operation>`, so `life` matches every probe of this life.
+ */
 export function rufloBreakerReleaseForeign(
     state: RufloBreakerState,
-    owner: string,
+    life: string,
 ): RufloBreakerState {
-    if (state.probe === undefined || state.probe.owner === owner) return state;
+    if (state.probe === undefined || state.probe.owner.startsWith(`${life}:`)) return state;
     const { probe: _probe, ...rest } = state;
     return rest;
 }

@@ -95,7 +95,6 @@ import {
 } from "../skills/index.js";
 import { StablePromptModule } from "../stablePrompt/index.js";
 import { SystemPromptModule } from "../systemPrompt/index.js";
-import { RufloModule } from "../ruflo/index.js";
 import { TailcatModule } from "../tailcat/index.js";
 import { MobileConnectorModule } from "../mobileConnector/index.js";
 import { TasksModule } from "../tasks/index.js";
@@ -209,7 +208,6 @@ export interface HappyAgentRuntimeModules {
     readonly presence: PresenceModule;
     readonly profile: ProfileModule<LibSQLDatabase>;
     readonly projects: ProjectsModule;
-    readonly ruflo: RufloModule;
     readonly providerUsage: ProviderUsageModule;
     readonly providerScan: ProviderScanModule;
     readonly providerClis: ProviderClisModule;
@@ -551,8 +549,6 @@ export async function startHappyAgentRuntime(
             botSettings,
         );
         const titles = new TitlesModule(config, history, workspaces);
-        const ruflo = new RufloModule(config, projects, durableFunctions);
-        registerShutdown("ruflo", async (shutdownCtx) => await ruflo.close(shutdownCtx));
         const activity = new ActivityModule(durableFunctions);
         const collaboration = new CollaborationModule(
             config,
@@ -907,7 +903,6 @@ export async function startHappyAgentRuntime(
             presence,
             profile,
             projects,
-            ruflo,
             providerScan,
             providerClis,
             providerRoutes,
@@ -992,8 +987,6 @@ export async function startHappyAgentRuntime(
             ...(team.enabled ? [] : [happyTeams]),
             connections,
             projects,
-            // After projects, whose agents it checks for eligibility; it adds no tools or prompt.
-            ruflo,
             peerMessaging,
             titles,
             activity,
