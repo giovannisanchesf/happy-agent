@@ -4,9 +4,11 @@
  * the machine switch (B2), E3 let a call that was not the probe close an open breaker (I2), and
  * E4 counted one crash twice (I3). The review of 7090ba433 added E9a, a bystander whose earlier
  * argument ended in `/node` (R1), and E7, a probe whose server died under its own call (R2). The
- * scenarios are the reviewer's, kept as written.
+ * review of 4a41aff5c added E13a and E13c: a conversation deleted while its run was beginning
+ * still got a server and its home back (R4). The scenarios are the reviewer's, kept as written.
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -295,5 +297,77 @@ real("E7: the probe's server dies under the probe's own call", () => {
         );
         expect(breaker.phase).toBe("open");
         expect(verdict).toEqual({ allowed: false, refusal: "breakerOpen" });
+    });
+});
+
+real("E13: a conversation deleted while its run is beginning", () => {
+    it("E13a: deleted while the begin is held in its project lookup", async () => {
+        let entered: () => void = () => undefined;
+        const inProject = new Promise<void>((resolve) => (entered = resolve));
+        let release: () => void = () => undefined;
+        const f = await rufloFixture({
+            runtime: "real",
+            toml: ON,
+            projectOf: (() => {
+                entered();
+                return new Promise((resolve) => {
+                    release = () => resolve({ id: "p1", repositoryRef: "/repo/one" });
+                });
+            }) as never,
+        });
+        fixtures.push(f);
+        await f.ruflo.setConversationEnabled(f.ctx, AGENT, true);
+        const home = join(f.rufloHome, "conversations", AGENT);
+        const beginning = f.ruflo.beginOperation(f.ctx, AGENT, rufloLoopOperationId(AGENT, "race"));
+        await inProject;
+        await f.hooks.agentErased?.(f.ctx, {} as never, { id: AGENT } as never);
+        await f.ruflo.idle();
+        release();
+        const operation = await beginning;
+        await f.ruflo.idle();
+        const status = await f.ruflo.status(f.ctx);
+        const left = await rufloProcessesUnder(f.rufloHome);
+        console.log(
+            `E13a operation=${JSON.stringify(operation)} processes=${JSON.stringify(status.processes)} left=${JSON.stringify(left)} home=${String(existsSync(home))} records=${JSON.stringify((await listRufloProcesses(f.ctx)).map((r) => r.pid))} enabled=${String(await f.ruflo.conversationEnabled(f.ctx, AGENT))}`,
+        );
+        expect({ left, home: existsSync(home) }).toEqual({ left: [], home: false });
+    });
+
+    it("E13c: deleted with a server already live while the next begin is held", async () => {
+        let entered: () => void = () => undefined;
+        const inProject = new Promise<void>((resolve) => (entered = resolve));
+        let release: () => void = () => undefined;
+        let calls = 0;
+        const f = await rufloFixture({
+            runtime: "real",
+            toml: ON,
+            projectOf: (() => {
+                calls++;
+                if (calls < 2) return { id: "p1", repositoryRef: "/repo/one" };
+                entered();
+                return new Promise((resolve) => {
+                    release = () => resolve({ id: "p1", repositoryRef: "/repo/one" });
+                });
+            }) as never,
+        });
+        fixtures.push(f);
+        await f.ruflo.setConversationEnabled(f.ctx, AGENT, true);
+        const home = join(f.rufloHome, "conversations", AGENT);
+        await f.ruflo.beginOperation(f.ctx, AGENT, rufloLoopOperationId(AGENT, "warm"));
+        await f.ruflo.finishOperation(f.ctx, AGENT, rufloLoopOperationId(AGENT, "warm"), false);
+        const first = (await f.ruflo.status(f.ctx)).processes;
+        const beginning = f.ruflo.beginOperation(f.ctx, AGENT, rufloLoopOperationId(AGENT, "race"));
+        await inProject;
+        await f.hooks.agentErased?.(f.ctx, {} as never, { id: AGENT } as never);
+        await f.ruflo.idle();
+        release();
+        const operation = await beginning;
+        await f.ruflo.idle();
+        const status = await f.ruflo.status(f.ctx);
+        const left = await rufloProcessesUnder(f.rufloHome);
+        console.log(
+            `E13c first=${JSON.stringify(first)} calls=${String(calls)} operation=${JSON.stringify(operation)} processes=${JSON.stringify(status.processes)} left=${JSON.stringify(left)} home=${String(existsSync(home))}`,
+        );
+        expect({ left, home: existsSync(home) }).toEqual({ left: [], home: false });
     });
 });

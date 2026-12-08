@@ -252,6 +252,13 @@ export class RufloModule implements AgentModule {
             } catch {
                 return;
             }
+            // At once, before anything is awaited: a run of this conversation that is starting
+            // now must find its generation moved and its switch off, and give up (R4).
+            this.#conversationGenerations.set(
+                agent.id,
+                (this.#conversationGenerations.get(agent.id) ?? 0) + 1,
+            );
+            this.#conversations.set(agent.id, false);
             this.#runDetached(ctx, "erase", async (moduleCtx) => {
                 if (this.#live.has(agent.id) || this.#starting.has(agent.id)) {
                     await this.#stopConversation(
@@ -261,8 +268,6 @@ export class RufloModule implements AgentModule {
                     );
                 }
                 await writeRufloConversation(moduleCtx, agent.id, false, Date.now());
-                this.#conversations.delete(agent.id);
-                this.#conversationGenerations.delete(agent.id);
                 if (existsSync(home)) await rm(home, { force: true, recursive: true });
             });
         },

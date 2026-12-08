@@ -63,9 +63,14 @@ The QA prototype (`gate.mjs`) proved the design but had seven defects; each has 
   `/node`; ownership now needs the command line to start with `bin/node` or its real file. A
   probe whose server died under its own call left the breaker half-open; that death now reopens
   it. A server refused for not leading its own group stayed alive; it is now killed by its handle.
+- The third review found that deleting a conversation reset its stop generation and forgot its
+  switch, so a run already beginning could still start a server and recreate the home. Deleting
+  now advances the generation and records the switch as off at once, before awaiting anything.
 
 ## Off must cost nothing
 
 With the machine switch off, `beforeAgentLoop` and `afterAgentSettled` return after reading one
 in-memory boolean: no database read, no process listing, no file. Startup recovery is skipped
 entirely when `rufloHome` does not exist. Daemon shutdown reads nothing when no server is running.
+Deleting a conversation, which is rare and never on a session's path, costs one delete of its
+switch row.
