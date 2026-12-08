@@ -169,6 +169,12 @@ export class RufloMcpConnection {
         return this.#stderr;
     }
 
+    /** SIGKILL this server by its own handle, wherever its process group is. */
+    kill(): void {
+        this.#requested = true;
+        this.#child.kill("SIGKILL");
+    }
+
     /** Mark the coming exit as the supervisor's own doing; it is then never counted as a failure. */
     requestStop(): void {
         this.#requested = true;

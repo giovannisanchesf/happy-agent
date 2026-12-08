@@ -76,12 +76,12 @@ the process groups the supervisor started (`happy_agent_ruflo_process`), each co
   survivors are reported. Ruflo's own `daemon stop --all` is never used.
 - A record is trusted only while its PID still has the recorded start time, or its group still
   has members. A process with no record is Ruflo's only when it is running this installation's
-  runtime: a `node` executable whose script lies under `<rufloHome>/runtime/node_modules/`, such
-  as a daemon Ruflo started on its own. A process that merely names a path in Ruflo's home (a
-  `tail`, an editor, a search) is never taken, and a group is taken whole only when its leader
-  is Ruflo's. A stop freezes the owned tree with SIGSTOP until a listing shows nothing new, so a
+  runtime: a command line that starts with `bin/node`, or the real file it links to (which is
+  what Ruflo relaunches itself on), followed by a script under `<rufloHome>/runtime/node_modules/`,
+  such as a daemon Ruflo started on its own. A process that merely names such paths (a `tail`, an
+  editor, a search) is never taken, and a group is taken whole only when its leader is Ruflo's. A stop freezes the owned tree with SIGSTOP until a listing shows nothing new, so a
   fork during the stop cannot escape it, and freezes it again before SIGKILL. A server that does
-  not lead its own group is refused at start.
+  not lead its own group is refused at start and killed through its own handle.
 - At startup, when `rufloHome` exists, the module releases a breaker probe a previous daemon life
   held, hands that life's unfinished runs to Happy, forgets finished runs older than 7 days, and
   stops every recorded group from another life and every unrecorded runtime process.

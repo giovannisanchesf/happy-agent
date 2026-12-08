@@ -257,11 +257,16 @@ describe("Ruflo's switches", () => {
         await f.ruflo.idle();
         expect(existsSync(home)).toBe(false);
         expect(await f.ruflo.conversationEnabled(f.ctx, AGENT)).toBe(false);
-        // A conversation Ruflo never knew costs nothing when it is deleted.
-        const before = f.queries.count;
+        // A conversation Ruflo never knew costs one delete of its switch and touches no file.
+        await f.ruflo.setConversationEnabled(f.ctx, OTHER, true);
         await f.hooks.agentErased?.(f.ctx, {} as never, { id: OTHER, metadata: undefined });
         await f.ruflo.idle();
-        expect(f.queries.count).toBe(before);
+        expect(await f.ruflo.conversationEnabled(f.ctx, OTHER)).toBe(false);
+        expect(existsSync(join(f.rufloHome, "conversations", OTHER))).toBe(false);
+        // An ID that could escape Ruflo's home is ignored.
+        await f.hooks.agentErased?.(f.ctx, {} as never, { id: "../..", metadata: undefined });
+        await f.ruflo.idle();
+        expect(existsSync(f.rufloHome)).toBe(true);
     });
 
     it("refuses a conversation ID that could escape Ruflo's home", async () => {

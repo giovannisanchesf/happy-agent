@@ -2,10 +2,12 @@
  * Regression tests for the independent review of 9706f3e96 (Fable 5.2). Each reproduced a
  * defect there: E1 and E6 signalled processes that were not Ruflo's (B1, I1), E2 let a start beat
  * the machine switch (B2), E3 let a call that was not the probe close an open breaker (I2), and
- * E4 counted one crash twice (I3). The scenarios are the reviewer's, kept as written.
+ * E4 counted one crash twice (I3). The review of 7090ba433 added E9a, a bystander whose earlier
+ * argument ended in `/node` (R1), and E7, a probe whose server died under its own call (R2). The
+ * scenarios are the reviewer's, kept as written.
  */
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +69,32 @@ async function rufloProcessesUnder(rufloHome: string): Promise<number[]> {
         .map((row) => row.pid);
 }
 
-describe("E1/E6: who a stop may reach (fake runtime, no Ruflo process at all)", () => {
+describe("E1/E6/E9a: who a stop may reach (fake runtime, no Ruflo process at all)", () => {
+    it("E9a: a bystander whose previous argument ends in /node", async () => {
+        const f = await rufloFixture({ runtime: "fake", toml: ON });
+        fixtures.push(f);
+        const tools = join(f.root, "tools");
+        await mkdir(tools, { recursive: true });
+        await writeFile(join(tools, "node"), "x\n");
+        const log = join(f.rufloHome, "runtime", "node_modules", "x.log");
+        await writeFile(log, "x\n");
+        const tail = spawn("/usr/bin/tail", ["-f", join(tools, "node"), log], {
+            detached: true,
+            stdio: "ignore",
+        });
+        bystanders.push(tail.pid!);
+        await waitFor(
+            async () => (await readRufloProcessTable()).some((row) => row.pid === tail.pid),
+            "tail",
+        );
+        const table = await readRufloProcessTable();
+        const row = table.find((item) => item.pid === tail.pid);
+        console.log(`E9a row=${JSON.stringify(row)}`);
+        await f.ruflo.setEnabled(f.ctx, false);
+        console.log(`E9a tail(${String(tail.pid)}) alive=${String(alive(tail.pid!))}`);
+        expect(alive(tail.pid!)).toBe(true);
+    });
+
     it("E1: a bystander group whose child merely mentions a path under the Ruflo home", async () => {
         const f = await rufloFixture({ runtime: "fake", toml: ON });
         fixtures.push(f);
@@ -229,5 +256,44 @@ real("E3/E4: the breaker and calls that are not the probe", () => {
         const breaker = await readRufloBreaker(f.ctx);
         console.log(`E4 breaker=${JSON.stringify(breaker)}`);
         expect(breaker.failures).toBe(1);
+    });
+});
+
+real("E7: the probe's server dies under the probe's own call", () => {
+    it("reopens the breaker for another cooldown", async () => {
+        const f = await rufloFixture({ runtime: "real", toml: ON });
+        fixtures.push(f);
+        await f.ruflo.setConversationEnabled(f.ctx, AGENT, true);
+        await f.ruflo.setConversationEnabled(f.ctx, OTHER, true);
+        await f.ruflo.beginOperation(f.ctx, AGENT, rufloLoopOperationId(AGENT, "warm"));
+        await f.ruflo.finishOperation(f.ctx, AGENT, rufloLoopOperationId(AGENT, "warm"), false);
+        const closed = await readRufloBreaker(f.ctx);
+        await swapRufloBreaker(f.ctx, closed, {
+            ...closed,
+            phase: "open",
+            failures: 3,
+            openedAt: Date.now() - 31_000,
+        });
+        const [record] = await listRufloProcesses(f.ctx);
+        process.kill(record!.pid, "SIGSTOP");
+        const beginning = f.ruflo.beginOperation(
+            f.ctx,
+            AGENT,
+            rufloLoopOperationId(AGENT, "probe"),
+        );
+        await waitFor(async () => (await readRufloBreaker(f.ctx)).probe !== undefined, "probe");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        process.kill(record!.pid, "SIGKILL");
+        const operation = await beginning;
+        await waitFor(async () => (await listRufloProcesses(f.ctx)).length === 0, "cleanup");
+        await f.ruflo.idle();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const breaker = await readRufloBreaker(f.ctx);
+        const verdict = await f.ruflo.verdict(f.ctx, OTHER);
+        console.log(
+            `E7 operation=${JSON.stringify(operation)} breaker=${JSON.stringify(breaker)} verdict(OTHER)=${JSON.stringify(verdict)}`,
+        );
+        expect(breaker.phase).toBe("open");
+        expect(verdict).toEqual({ allowed: false, refusal: "breakerOpen" });
     });
 });

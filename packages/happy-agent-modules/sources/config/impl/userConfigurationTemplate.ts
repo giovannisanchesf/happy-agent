@@ -68,9 +68,10 @@ export const HAPPY_TOML_TEMPLATE = `# Happy configuration for Happy Agent.
 # enabled = false
 # port = 24779
 
-# Ruflo 3.82.0 can record and checkpoint a conversation's runs, isolated in its own home and
-# never calling a model. Off unless turned on here and then for each conversation. Repositories
-# cannot change this section.
+# Optional Ruflo 3.82.0 coordination: it records and checkpoints a conversation's runs in a home
+# of its own and never calls a model. Off unless turned on here and then for each conversation;
+# repositories cannot change this section. This build does not start Ruflo yet, so turning it on
+# here has no effect for now.
 # [feature.ruflo]
 # enabled = false
 # max_agents = 4

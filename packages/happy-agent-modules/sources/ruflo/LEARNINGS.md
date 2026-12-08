@@ -59,6 +59,10 @@ The QA prototype (`gate.mjs`) proved the design but had seven defects; each has 
 - A call that was not the probe could close an open breaker, and a crash under a call counted
   twice. Only the probe changes the phase now, and a death is counted by the exit alone.
 - A stale record was signalled without checking its start time; records are checked everywhere.
+- The second review found that the first fix still took a `tail` whose earlier argument ended in
+  `/node`; ownership now needs the command line to start with `bin/node` or its real file. A
+  probe whose server died under its own call left the breaker half-open; that death now reopens
+  it. A server refused for not leading its own group stayed alive; it is now killed by its handle.
 
 ## Off must cost nothing
 

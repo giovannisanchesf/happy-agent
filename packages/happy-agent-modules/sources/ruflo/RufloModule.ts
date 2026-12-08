@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -246,13 +246,24 @@ export class RufloModule implements AgentModule {
         },
         agentErased: (ctx, _scope, agent) => {
             // A conversation that is gone for good takes its Ruflo home and switch with it.
-            const home = join(this.paths.conversations, agent.id);
-            if (!this.#conversations.has(agent.id) && !existsSync(home)) return;
+            let home: string;
+            try {
+                home = rufloConversationPaths(this.paths, agent.id).root;
+            } catch {
+                return;
+            }
             this.#runDetached(ctx, "erase", async (moduleCtx) => {
-                await this.#stopConversation(moduleCtx, agent.id, "The conversation was deleted.");
+                if (this.#live.has(agent.id) || this.#starting.has(agent.id)) {
+                    await this.#stopConversation(
+                        moduleCtx,
+                        agent.id,
+                        "The conversation was deleted.",
+                    );
+                }
                 await writeRufloConversation(moduleCtx, agent.id, false, Date.now());
                 this.#conversations.delete(agent.id);
-                await rm(home, { force: true, recursive: true });
+                this.#conversationGenerations.delete(agent.id);
+                if (existsSync(home)) await rm(home, { force: true, recursive: true });
             });
         },
     };
@@ -458,6 +469,10 @@ export class RufloModule implements AgentModule {
                         describe(error),
                         verdict.probe ? probeOwner : undefined,
                     );
+                } else if (died && verdict.probe) {
+                    // The exit counts the death as an ordinary failure, which leaves a half-open
+                    // breaker's phase alone; it is the probe's own failure, so it reopens it (R2).
+                    await this.#breakerFailed(lockCtx, describe(error), probeOwner);
                 } else if (verdict.probe) {
                     await this.#breakerReleaseProbe(lockCtx, probeOwner);
                 }
@@ -662,6 +677,9 @@ export class RufloModule implements AgentModule {
                 } catch (error) {
                     const requested = spawned.stopRequested;
                     spawned.requestStop();
+                    // By its own handle first: a server outside its own group is outside every
+                    // tree a stop may take, so nothing else would ever reach it (R3).
+                    spawned.kill();
                     await this.#terminate(lockCtx, [{ pid: spawned.pid, pgid: spawned.pid }]);
                     if (requested) throw new RufloStoppedError("Ruflo was stopped while starting.");
                     throw error;
@@ -944,7 +962,9 @@ export class RufloModule implements AgentModule {
                 table,
                 records.filter((record) => !spare.has(record.pid)),
             ),
-            ...rufloRuntimeRoots(table, this.paths.home).filter((root) => !spare.has(root.pid)),
+            ...rufloRuntimeRoots(table, this.paths.home, this.#runtimeExecutables()).filter(
+                (root) => !spare.has(root.pid),
+            ),
         ];
         const report = await this.#terminate(ctx, roots);
         const remaining = new Set(report.survivors);
@@ -1036,6 +1056,17 @@ export class RufloModule implements AgentModule {
         const row = (await readRufloProcessTable()).find((item) => item.pid === pid);
         if (row === undefined || row.zombie) throw new Error("Ruflo exited as soon as it started.");
         return row;
+    }
+
+    /** What a Ruflo process runs on: `bin/node`, and the real file it links to. */
+    #runtimeExecutables(): string[] {
+        const executables = [this.paths.node];
+        try {
+            executables.push(realpathSync(this.paths.node));
+        } catch {
+            // No runtime link: only processes started through it are recognised.
+        }
+        return executables;
     }
 
     /** The stop generations a start began under; it must give up when they move. */

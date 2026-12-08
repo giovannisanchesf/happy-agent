@@ -1,4 +1,4 @@
-import { basename, sep } from "node:path";
+import { sep } from "node:path";
 
 import type { RufloProcessRecord } from "../Ruflo.js";
 import type { RufloProcessRow } from "./rufloProcessTable.js";
@@ -38,23 +38,23 @@ export function rufloRecordedRoots(
 /**
  * Processes running this installation's Ruflo runtime, whoever started them: a daemon Ruflo
  * spawned on its own, or a server whose record was lost when Happy Agent died between starting it
- * and writing the record. Only the shape of a running runtime counts: a `node` executable whose
- * script lies under `<rufloHome>/runtime/node_modules/`. A process that merely names a path in
- * Ruflo's home, such as a `tail` or an editor of the person's, is never taken. The group is taken
- * only when the process leads it; otherwise the process and its descendants alone.
+ * and writing the record. Only the exact shape of a running runtime counts: the command line
+ * starts with one of `executables` (Ruflo's `bin/node` and the real file it links to, which is
+ * what Ruflo itself relaunches) followed by a script under `<rufloHome>/runtime/node_modules/`.
+ * A process that merely names such paths, such as a `tail`, a `grep`, or an editor of the
+ * person's, is never taken. The group is taken only when the process leads it; otherwise the
+ * process and its descendants alone.
  */
 export function rufloRuntimeRoots(
     table: readonly RufloProcessRow[],
     rufloHome: string,
+    executables: readonly string[],
 ): RufloProcessRoot[] {
     const home = rufloHome.endsWith(sep) ? rufloHome.slice(0, -1) : rufloHome;
-    const script = ` ${home}${sep}runtime${sep}node_modules${sep}`;
+    const script = `${home}${sep}runtime${sep}node_modules${sep}`;
+    const prefixes = executables.map((executable) => `${executable} ${script}`);
     return table
-        .filter((row) => {
-            if (row.zombie) return false;
-            const at = row.command.indexOf(script);
-            return at > 0 && basename(row.command.slice(0, at)) === "node";
-        })
+        .filter((row) => !row.zombie && prefixes.some((prefix) => row.command.startsWith(prefix)))
         .map((row) => ({ pid: row.pid, pgid: row.pgid === row.pid ? row.pgid : 0 }));
 }
 
